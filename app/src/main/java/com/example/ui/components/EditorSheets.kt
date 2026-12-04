@@ -440,7 +440,9 @@ fun TextColorSheet(
                 fontWeight = FontWeight.Bold,
                 color = AnoteColors.TextPrimary,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("text_color_sheet_title")
             )
 
             // Scope toggle
@@ -459,7 +461,8 @@ fun TextColorSheet(
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (active) AnoteColors.BgCard else Color.Transparent)
                             .clickable { onScopeChange(key) }
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 6.dp)
+                            .testTag("text_color_scope_${key}_button"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -496,29 +499,6 @@ fun TextColorSheet(
                             fontWeight = FontWeight.Bold,
                             color = if (c.hex == "#000000") Color.White else Color.Black
                         )
-                    }
-                }
-            }
-
-            // Marca-texto
-            Text("Marca-texto", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AnoteColors.TextSecondary)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                HIGHLIGHT_COLOR_OPTIONS.forEach { c ->
-                    val parsed = RichTextSpans.parseHexColor(c.hex) ?: Color.Yellow
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(parsed)
-                            .border(1.dp, Color.Black.copy(alpha = 0.1f), RoundedCornerShape(9.dp))
-                            .clickable { onPick("bg", c.hex) }
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("Ab", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.Black)
                     }
                 }
             }
@@ -583,6 +563,130 @@ fun TextColorSheet(
             ) {
                 Text(
                     text = if (scope == "all") "Limpar cores do texto todo" else "Limpar cores da seleção",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AnoteColors.RedDelete
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun HighlighterColorSheet(
+    scope: String, // "selection" | "all"
+    hint: String,
+    onScopeChange: (String) -> Unit,
+    onPickHighlight: (hex: String) -> Unit,
+    onClearHighlight: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = AnoteColors.BgGrouped,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Marca-texto",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = AnoteColors.TextPrimary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("highlighter_sheet_title")
+            )
+
+            // Scope toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AnoteColors.Divider.copy(alpha = 0.7f))
+                    .padding(3.dp)
+            ) {
+                listOf("selection" to "Trecho", "all" to "Texto todo").forEach { (key, label) ->
+                    val active = scope == key
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) AnoteColors.BgCard else Color.Transparent)
+                            .clickable { onScopeChange(key) }
+                            .padding(vertical = 6.dp)
+                            .testTag("highlighter_scope_${key}_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 14.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) AnoteColors.TextPrimary else AnoteColors.TextSecondary
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Escolha a cor",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AnoteColors.TextSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HIGHLIGHT_COLOR_OPTIONS.forEachIndexed { idx, c ->
+                    val parsed = RichTextSpans.parseHexColor(c.hex) ?: Color.Yellow
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(parsed)
+                            .border(1.dp, Color.Black.copy(alpha = 0.1f), RoundedCornerShape(9.dp))
+                            .clickable { onPickHighlight(c.hex) }
+                            .padding(horizontal = 14.dp)
+                            .testTag("highlighter_color_option_$idx"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Ab", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.Black)
+                    }
+                }
+            }
+
+            if (hint.isNotEmpty()) {
+                Text(
+                    text = hint,
+                    fontSize = 12.sp,
+                    color = AnoteColors.AmberDark,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AnoteColors.BgCard)
+                    .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
+                    .clickable(onClick = onClearHighlight)
+                    .testTag("highlighter_clear_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (scope == "all") "Limpar marca-texto do texto todo" else "Limpar marca-texto da seleção",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = AnoteColors.RedDelete

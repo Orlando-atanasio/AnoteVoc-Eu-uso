@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -88,6 +87,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -105,6 +105,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.R
 import com.example.data.model.BodySpan
 import com.example.data.model.ChecklistItem
 import com.example.data.model.Folder
@@ -114,6 +115,7 @@ import com.example.data.model.NoteFormat
 import com.example.data.model.TableData
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.CameraCaptureModal
+import com.example.ui.components.HighlighterColorSheet
 import com.example.ui.components.PasscodePromptDialog
 import com.example.ui.components.SetPasswordSheet
 import com.example.ui.components.TableEditorCard
@@ -163,6 +165,7 @@ fun NoteEditorScreen(
 
     var showActionMenu by remember { mutableStateOf(false) }
     var showColorSheet by remember { mutableStateOf(false) }
+    var showHighlighterSheet by remember { mutableStateOf(false) }
     var colorScope by remember { mutableStateOf("selection") }
     var colorHint by remember { mutableStateOf("") }
     var showScanner by remember { mutableStateOf(false) }
@@ -916,15 +919,18 @@ fun NoteEditorScreen(
                                 .weight(1f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { insertSnippetAtCaret("• ") }
-                                .testTag("toolbar_bullet_button"),
+                                .clickable {
+                                    colorHint = ""
+                                    showHighlighterSheet = true
+                                }
+                                .testTag("toolbar_highlighter_button"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
-                                contentDescription = "Lista com marcadores",
+                                painter = painterResource(R.drawable.ic_highlighter),
+                                contentDescription = "Marca-texto",
                                 tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
 
@@ -1238,12 +1244,12 @@ fun NoteEditorScreen(
                             Box(
                                 modifier = Modifier
                                     .size(22.dp)
-                                    .clip(CircleShape)
+                                    .clip(RoundedCornerShape(5.dp))
                                     .background(if (item.checked) AnoteColors.Amber else AnoteColors.BgCard)
                                     .border(
-                                        width = if (item.checked) 0.dp else 1.2.dp,
+                                        width = if (item.checked) 0.dp else 1.4.dp,
                                         color = if (item.checked) Color.Transparent else AnoteColors.TextTertiary,
-                                        shape = CircleShape
+                                        shape = RoundedCornerShape(5.dp)
                                     )
                                     .clickable {
                                         val toggled = checklist.map {
@@ -1257,7 +1263,8 @@ fun NoteEditorScreen(
                                             toggled.filter { !it.checked } + toggled.filter { it.checked }
                                         }
                                         onUpdateChecklist(finalChecklist, checklistSplitPos)
-                                    },
+                                    }
+                                    .testTag("checklist_checkbox_$index"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (item.checked) {
@@ -1312,7 +1319,7 @@ fun NoteEditorScreen(
                         }
                     }
 
-                    // Add new checklist item row
+                    // Add new checklist item row (clean blank field without helper text)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1321,16 +1328,15 @@ fun NoteEditorScreen(
                         Box(
                             modifier = Modifier
                                 .size(22.dp)
-                                .border(1.2.dp, AnoteColors.TextTertiary.copy(alpha = 0.5f), CircleShape)
+                                .clip(RoundedCornerShape(5.dp))
+                                .border(
+                                    1.4.dp,
+                                    AnoteColors.TextTertiary.copy(alpha = 0.5f),
+                                    RoundedCornerShape(5.dp)
+                                )
+                                .clickable { runCatching { newChecklistFocus.requestFocus() } }
                         )
                         Box(modifier = Modifier.weight(1f)) {
-                            if (newChecklistText.isEmpty()) {
-                                Text(
-                                    text = "Novo item... (Enter para adicionar)",
-                                    fontSize = 17.sp,
-                                    color = AnoteColors.TextTertiary
-                                )
-                            }
                             BasicTextField(
                                 value = newChecklistText,
                                 onValueChange = { newChecklistText = it },
@@ -1357,6 +1363,7 @@ fun NoteEditorScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(newChecklistFocus)
+                                    .testTag("checklist_new_item_input")
                             )
                         }
                     }
@@ -1557,7 +1564,7 @@ fun NoteEditorScreen(
                 val text = note.body
                 if (colorScope == "all") {
                     val clearedAll = note.bodySpans
-                        ?.map { it.copy(color = null, bg = null) }
+                        ?.map { it.copy(color = null) }
                         ?.let { RichTextSpans.mergeSpans(it) }
                         ?.takeIf { list -> list.any { it.hasAnyStyle() } }
                     onUpdateBodyAndSpans(text, clearedAll, "discrete", null)
@@ -1567,11 +1574,8 @@ fun NoteEditorScreen(
                     if (selEnd <= selStart) {
                         colorHint = "Selecione um trecho no texto para limpar."
                     } else {
-                        val noColor = RichTextSpans.styleRange(
-                            note.bodySpans, text, selStart, selEnd, "color", null
-                        )
                         val cleared = RichTextSpans.styleRange(
-                            noColor, text, selStart, selEnd, "bg", null
+                            note.bodySpans, text, selStart, selEnd, "color", null
                         )
                         val hasStyles = cleared?.any { it.hasAnyStyle() } == true
                         onUpdateBodyAndSpans(text, if (hasStyles) cleared else null, "discrete", null)
@@ -1585,6 +1589,72 @@ fun NoteEditorScreen(
             },
             onDismiss = {
                 showColorSheet = false
+                colorHint = ""
+            }
+        )
+    }
+
+    // Highlighter Sheet (Marca-texto)
+    if (showHighlighterSheet) {
+        HighlighterColorSheet(
+            scope = colorScope,
+            hint = colorHint,
+            onScopeChange = {
+                colorScope = it
+                colorHint = ""
+            },
+            onPickHighlight = { hex ->
+                colorHint = ""
+                val text = note.body
+                if (colorScope == "all") {
+                    val src = if (!note.bodySpans.isNullOrEmpty()) note.bodySpans
+                    else if (text.isNotEmpty()) listOf(BodySpan(text)) else emptyList()
+                    if (src.isEmpty()) {
+                        colorHint = "Escreva algo na nota primeiro."
+                    } else {
+                        val updated = src.map { s -> s.copy(bg = hex) }
+                        onUpdateBodyAndSpans(text, RichTextSpans.mergeSpans(updated), "discrete", null)
+                        showHighlighterSheet = false
+                    }
+                } else {
+                    val (selStart, selEnd) = activeFullSelection()
+                    if (selEnd <= selStart) {
+                        colorHint = "Selecione um trecho no texto para marcar."
+                    } else {
+                        val styled = RichTextSpans.styleRange(
+                            note.bodySpans, text, selStart, selEnd, "bg", hex
+                        )
+                        onUpdateBodyAndSpans(text, styled, "discrete", null)
+                        showHighlighterSheet = false
+                    }
+                }
+            },
+            onClearHighlight = {
+                colorHint = ""
+                val text = note.body
+                if (colorScope == "all") {
+                    val clearedAll = note.bodySpans
+                        ?.map { it.copy(bg = null) }
+                        ?.let { RichTextSpans.mergeSpans(it) }
+                        ?.takeIf { list -> list.any { it.hasAnyStyle() } }
+                    onUpdateBodyAndSpans(text, clearedAll, "discrete", null)
+                    showHighlighterSheet = false
+                } else {
+                    val (selStart, selEnd) = activeFullSelection()
+                    if (selEnd <= selStart) {
+                        colorHint = "Selecione um trecho no texto para limpar."
+                    } else {
+                        val cleared = RichTextSpans.styleRange(
+                            note.bodySpans, text, selStart, selEnd, "bg", null
+                        )
+                        val hasStyles = cleared?.any { it.hasAnyStyle() } == true
+                        onUpdateBodyAndSpans(text, if (hasStyles) cleared else null, "discrete", null)
+                        showHighlighterSheet = false
+                    }
+                }
+            },
+            onDismiss = {
+                showHighlighterSheet = false
                 colorHint = ""
             }
         )

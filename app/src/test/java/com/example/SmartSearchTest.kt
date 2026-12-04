@@ -935,6 +935,7 @@ class SmartSearchTest {
         composeRule.onNodeWithTag("toolbar_checklist_button").performClick()
         composeRule.waitForIdle()
         assertEquals(noteState.body.length, noteState.format?.checklistPosition)
+        composeRule.onNodeWithText("Novo item... (Enter para adicionar)").assertDoesNotExist()
         val bodyBounds1 = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
         val chkBounds1 = composeRule.onNodeWithTag("checklist_section").fetchSemanticsNode().boundsInRoot
         assertTrue("Checklist should appear below written text", chkBounds1.top >= bodyBounds1.bottom - 1f)

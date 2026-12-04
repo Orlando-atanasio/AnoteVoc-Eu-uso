@@ -3,7 +3,9 @@ package com.example
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -168,16 +170,17 @@ class MainActivitySmokeTest {
 
         // Top font size dropdown box must be gone
         composeRule.onNodeWithTag("font_size_picker_button").assertDoesNotExist()
-        // Old table and format sheet buttons must be gone
+        // Old table, format sheet, and bullet list buttons must be gone
         composeRule.onNodeWithTag("toolbar_table_button").assertDoesNotExist()
         composeRule.onNodeWithTag("toolbar_format_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("toolbar_bullet_button").assertDoesNotExist()
 
         // All requested bottom toolbar buttons are displayed
         composeRule.onNodeWithTag("toolbar_bold_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_italic_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_underline_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_strikethrough_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("toolbar_bullet_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_highlighter_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_numbered_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_checklist_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_font_size_button").assertIsDisplayed()
@@ -197,16 +200,35 @@ class MainActivitySmokeTest {
         composeRule.onNodeWithTag("toolbar_strikethrough_button").performClick()
         composeRule.waitForIdle()
 
-        // Bullet & numbered list insert directly
-        composeRule.onNodeWithTag("toolbar_bullet_button").performClick()
+        // Numbered list inserts directly
         composeRule.onNodeWithTag("toolbar_numbered_button").performClick()
         composeRule.waitForIdle()
 
-        // Palette opens color/paper sheet
-        composeRule.onNodeWithTag("toolbar_color_button").performClick()
+        // Pencil highlighter button opens dedicated Marca-texto color picker
+        composeRule.onNodeWithTag("toolbar_highlighter_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5000) {
-            composeRule.onAllNodesWithTag("editor_body_input").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("highlighter_sheet_title").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("highlighter_sheet_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("highlighter_scope_all_button")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("highlighter_color_option_0")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("highlighter_sheet_title").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Palette opens color/paper sheet with Letra and Página only (no Marca-texto inside)
+        composeRule.onNodeWithTag("toolbar_color_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("text_color_sheet_title").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Letra").assertIsDisplayed()
+        composeRule.onNodeWithText("Página").assertIsDisplayed()
+        composeRule.onNodeWithText("Marca-texto").assertDoesNotExist()
     }
 }
