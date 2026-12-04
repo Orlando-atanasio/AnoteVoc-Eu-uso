@@ -19,19 +19,24 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.NotesPreferences
 import com.example.data.model.ChecklistItem
 import com.example.data.model.Folder
 import com.example.data.model.Note
 import com.example.data.model.TableData
-import com.example.data.model.UserProfile
 import com.example.ui.screens.FoldersScreen
 import com.example.ui.screens.NotesListScreen
+import com.example.ui.theme.AnoteColors
 import com.example.ui.theme.AnoteVoceTheme
 import com.example.utils.SmartSearch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -194,7 +199,21 @@ class SmartSearchTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("notes_search_input").performClick()
+        composeRule.onNodeWithTag("notes_search_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_view_mode_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_select_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_search_input").assertDoesNotExist()
+
+        // Toggle compact grid view and back to list view with 1 tap
+        composeRule.onNodeWithTag("notes_view_mode_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("notes_compact_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("notes_view_mode_button").performClick()
+        composeRule.waitForIdle()
+
+        // Tap top-bar magnifying glass to open search bar
+        composeRule.onNodeWithTag("notes_search_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("notes_search_input").performTextInput("reforma")
         composeRule.waitForIdle()
 
@@ -214,7 +233,7 @@ class SmartSearchTest {
                     folders = sampleFolders,
                     activeFolderId = "all",
                     isDrawerOpen = true,
-                    profile = UserProfile(),
+                    isDarkMode = false,
                     trashCount = 0,
                     autoSortChecklist = true,
                     pendingRestore = null,
@@ -228,7 +247,7 @@ class SmartSearchTest {
                     onRenameFolder = { _, _ -> },
                     onMoveFolder = { _, _ -> },
                     onDeleteFolder = {},
-                    onSaveProfile = {},
+                    onSetDarkMode = {},
                     onSetAutoSortChecklist = {},
                     onSaveBackup = { _, _ -> },
                     onShareBackup = {},
@@ -298,7 +317,7 @@ class SmartSearchTest {
                                 folders = fullFolders,
                                 activeFolderId = "all",
                                 isDrawerOpen = true,
-                                profile = UserProfile(),
+                                isDarkMode = false,
                                 trashCount = 0,
                                 autoSortChecklist = true,
                                 pendingRestore = null,
@@ -312,7 +331,7 @@ class SmartSearchTest {
                                 onRenameFolder = { _, _ -> },
                                 onMoveFolder = { _, _ -> },
                                 onDeleteFolder = {},
-                                onSaveProfile = {},
+                                onSetDarkMode = {},
                                 onSetAutoSortChecklist = {},
                                 onSaveBackup = { _, _ -> },
                                 onShareBackup = {},
@@ -329,6 +348,8 @@ class SmartSearchTest {
         }
 
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("folders_count_label", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("26 pastas").assertIsDisplayed()
         composeRule.onNodeWithTag("folders_scrollbar").assertIsDisplayed()
         composeRule.onNodeWithTag("folder_row_folder-login-app").assertIsDisplayed()
 
@@ -343,7 +364,13 @@ class SmartSearchTest {
         composeRule.waitForIdle()
         assertEquals(DrawerValue.Open, drawerState.currentValue)
 
+        // Dragging scrollbar down scrolls toward bottom folders smoothly
         composeRule.onNodeWithTag("folders_scrollbar").performTouchInput { swipeDown() }
+        composeRule.waitForIdle()
+        assertEquals(DrawerValue.Open, drawerState.currentValue)
+
+        // Dragging scrollbar back up scrolls smoothly toward top
+        composeRule.onNodeWithTag("folders_scrollbar").performTouchInput { swipeUp() }
         composeRule.waitForIdle()
         assertEquals(DrawerValue.Open, drawerState.currentValue)
 
@@ -352,5 +379,311 @@ class SmartSearchTest {
 
         composeRule.onNodeWithTag("folder_row_folder-sites").assertIsDisplayed()
         composeRule.onNodeWithText("Ferramentas").assertIsDisplayed()
+    }
+
+    @Test
+    fun `notes view mode preference persists across reads and controls NotesListScreen`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = NotesPreferences(context)
+
+        prefs.setNotesGalleryView(true)
+        assertTrue(prefs.notesGalleryViewFlow.first())
+
+        prefs.setNotesGalleryView(false)
+        assertFalse(prefs.notesGalleryViewFlow.first())
+    }
+
+    @Test
+    fun `colored and lined notes render in both compact list and 3-column grid views`() {
+        val styledNotes = listOf(
+            sampleNotes[0].copy(pageColor = "#FACC15", pageBackground = "lines"),
+            sampleNotes[1].copy(pageColor = "#4ADE80", pageBackground = null),
+            sampleNotes[2].copy(pageColor = "#60A5FA", pageBackground = "lines"),
+            sampleNotes[3].copy(pageColor = "#F9A8D4", pageBackground = "lines")
+        )
+        var isGallery by mutableStateOf(false)
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                NotesListScreen(
+                    currentFolder = sampleFolders.first(),
+                    notes = styledNotes,
+                    folders = sampleFolders,
+                    matchingFolders = emptyList(),
+                    searchQuery = "",
+                    isSelectionMode = false,
+                    selectedNoteIds = emptySet(),
+                    hasUnlockedNotes = false,
+                    isTrash = false,
+                    isGalleryView = isGallery,
+                    onToggleViewMode = { isGallery = !isGallery },
+                    onSearchChange = {},
+                    onSelectFolder = {},
+                    onSetSelectionMode = {},
+                    onToggleSelectNote = {},
+                    onSelectAll = {},
+                    onOpenSidebar = {},
+                    onOpenNote = {},
+                    onNewNote = {},
+                    onTogglePin = {},
+                    onDeleteSelected = {},
+                    onMoveSelected = { _, _ -> },
+                    onLockAll = {},
+                    onRestoreNote = {},
+                    onPurgeNote = {},
+                    onPurgeTrash = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("note_row_n1").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_row_n2").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_row_n3").assertIsDisplayed()
+
+        // Toggle to 3-column card grid via external callback
+        composeRule.onNodeWithTag("notes_view_mode_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(isGallery)
+        composeRule.onNodeWithTag("notes_compact_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_grid_card_n1").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_grid_card_n2").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_grid_card_n3").assertIsDisplayed()
+
+        // Verify first 3 cards sit side-by-side on the same horizontal row
+        val b1 = composeRule.onNodeWithTag("note_grid_card_n1").fetchSemanticsNode().boundsInRoot
+        val b2 = composeRule.onNodeWithTag("note_grid_card_n2").fetchSemanticsNode().boundsInRoot
+        val b3 = composeRule.onNodeWithTag("note_grid_card_n3").fetchSemanticsNode().boundsInRoot
+        assertEquals(b1.top, b2.top, 2f)
+        assertEquals(b2.top, b3.top, 2f)
+        assertTrue(b1.right < b2.left && b2.right < b3.left)
+    }
+
+    @Test
+    fun `dark mode preference persists across reads`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = NotesPreferences(context)
+
+        prefs.setDarkMode(true)
+        assertTrue(prefs.isDarkModeFlow.first())
+
+        prefs.setDarkMode(false)
+        assertFalse(prefs.isDarkModeFlow.first())
+    }
+
+    @Test
+    fun `settings sheet shows Day Night mode and Backup without profile, organize folders, or trash`() {
+        var darkMode by mutableStateOf(false)
+
+        composeRule.setContent {
+            AnoteVoceTheme(darkTheme = darkMode) {
+                FoldersScreen(
+                    folders = sampleFolders,
+                    activeFolderId = "all",
+                    isDrawerOpen = true,
+                    isDarkMode = darkMode,
+                    trashCount = 3,
+                    autoSortChecklist = true,
+                    pendingRestore = null,
+                    getFolderNoteCount = { fid -> sampleNotes.count { it.folderId == fid } },
+                    getSearchResults = { emptyList() },
+                    getFolderSearchResults = { emptyList() },
+                    onSelectFolder = {},
+                    onOpenNote = {},
+                    onNewNote = {},
+                    onCreateFolder = {},
+                    onRenameFolder = { _, _ -> },
+                    onMoveFolder = { _, _ -> },
+                    onDeleteFolder = {},
+                    onSetDarkMode = { darkMode = it },
+                    onSetAutoSortChecklist = {},
+                    onSaveBackup = { _, _ -> },
+                    onShareBackup = {},
+                    onPickRestoreFile = {},
+                    onConfirmRestore = {},
+                    onCancelRestore = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("folders_settings_button").performClick()
+        composeRule.waitForIdle()
+
+        // Day/Night mode and Backup are shown; deleted sections are absent
+        composeRule.onNodeWithTag("settings_theme_day_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_theme_night_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_backup_row").assertIsDisplayed()
+        composeRule.onNodeWithText("Backup das pastas").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_autosort_switch").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_profile_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_organize_folders_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_trash_row").assertDoesNotExist()
+
+        // Switch to Night mode and back to Day mode inside ModalBottomSheet
+        composeRule.onNodeWithTag("settings_theme_night_button")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertTrue(darkMode)
+        assertTrue(AnoteColors.isDark)
+
+        composeRule.onNodeWithTag("settings_theme_day_button")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertFalse(darkMode)
+        assertFalse(AnoteColors.isDark)
+
+        // Open Backup sheet and verify Save, Share, and Restore actions
+        composeRule.onNodeWithTag("settings_backup_row")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("backup_save_device").assertIsDisplayed()
+        composeRule.onNodeWithTag("backup_share").assertIsDisplayed()
+        composeRule.onNodeWithTag("backup_restore").assertIsDisplayed()
+    }
+
+    @Test
+    fun `custom folder three dots menu exposes Renomear pasta and Excluir pasta`() {
+        var renamedPair: Pair<String, String>? = null
+        var deletedId: String? = null
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                FoldersScreen(
+                    folders = sampleFolders,
+                    activeFolderId = "all",
+                    isDrawerOpen = true,
+                    isDarkMode = false,
+                    trashCount = 0,
+                    autoSortChecklist = true,
+                    pendingRestore = null,
+                    getFolderNoteCount = { fid -> sampleNotes.count { it.folderId == fid } },
+                    getSearchResults = { emptyList() },
+                    getFolderSearchResults = { emptyList() },
+                    onSelectFolder = {},
+                    onOpenNote = {},
+                    onNewNote = {},
+                    onCreateFolder = {},
+                    onRenameFolder = { id, newName -> renamedPair = id to newName },
+                    onMoveFolder = { _, _ -> },
+                    onDeleteFolder = { id -> deletedId = id },
+                    onSetDarkMode = {},
+                    onSetAutoSortChecklist = {},
+                    onSaveBackup = { _, _ -> },
+                    onShareBackup = {},
+                    onPickRestoreFile = {},
+                    onConfirmRestore = {},
+                    onCancelRestore = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        // System folders must not expose the 3-dots menu
+        composeRule.onNodeWithTag("folder_more_button_all").assertDoesNotExist()
+        composeRule.onNodeWithTag("folder_more_button_notas").assertDoesNotExist()
+
+        // Custom folder exposes 3-dots menu with Renomear pasta & Excluir pasta
+        composeRule.onNodeWithTag("folder_more_button_folder-casa-reforma").assertIsDisplayed()
+        composeRule.onNodeWithTag("folder_more_button_folder-casa-reforma").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("folder_menu_rename_folder-casa-reforma").assertIsDisplayed()
+        composeRule.onNodeWithText("Renomear pasta").assertIsDisplayed()
+        composeRule.onNodeWithTag("folder_menu_delete_folder-casa-reforma").assertIsDisplayed()
+        composeRule.onNodeWithText("Excluir pasta").assertIsDisplayed()
+
+        // Trigger Rename dialog from menu and confirm
+        composeRule.onNodeWithTag("folder_menu_rename_folder-casa-reforma")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Renomear pasta").assertIsDisplayed()
+        composeRule.onNodeWithText("OK")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("folder-casa-reforma" to "Casa Reforma", renamedPair)
+
+        // Open menu again, trigger Delete confirmation, and confirm
+        composeRule.onNodeWithTag("folder_more_button_folder-casa-reforma").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("folder_menu_delete_folder-casa-reforma")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Apagar pasta?").assertIsDisplayed()
+        composeRule.onNodeWithText("Apagar")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("folder-casa-reforma", deletedId)
+    }
+
+    @Test
+    fun `holding and dragging custom folder reorders directly without legacy edit mode`() {
+        var foldersState by mutableStateOf(sampleFolders)
+        var selectedFolder: String? = null
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                FoldersScreen(
+                    folders = foldersState,
+                    activeFolderId = "all",
+                    isDrawerOpen = true,
+                    isDarkMode = false,
+                    trashCount = 0,
+                    autoSortChecklist = true,
+                    pendingRestore = null,
+                    getFolderNoteCount = { 0 },
+                    getSearchResults = { emptyList() },
+                    getFolderSearchResults = { emptyList() },
+                    onSelectFolder = { selectedFolder = it },
+                    onOpenNote = {},
+                    onNewNote = {},
+                    onCreateFolder = {},
+                    onRenameFolder = { _, _ -> },
+                    onMoveFolder = { fromCustomIdx, toCustomIdx ->
+                        val sys = foldersState.filter { it.isSystemRoot || it.id == "notas" }
+                        val custom = foldersState.filter { !it.isSystemRoot && it.id != "notas" }.toMutableList()
+                        val moved = custom.removeAt(fromCustomIdx)
+                        custom.add(toCustomIdx, moved)
+                        foldersState = sys + custom
+                    },
+                    onDeleteFolder = {},
+                    onSetDarkMode = {},
+                    onSetAutoSortChecklist = {},
+                    onSaveBackup = { _, _ -> },
+                    onShareBackup = {},
+                    onPickRestoreFile = {},
+                    onConfirmRestore = {},
+                    onCancelRestore = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val row0Bounds = composeRule.onNodeWithTag("folder_row_folder-login-app").fetchSemanticsNode().boundsInRoot
+        val row1Bounds = composeRule.onNodeWithTag("folder_row_folder-casa-reforma").fetchSemanticsNode().boundsInRoot
+        val dragDistance = (row1Bounds.center.y - row0Bounds.center.y) + 20f
+
+        // Press and hold first custom folder past long-press timeout, drag down past second custom folder, and release
+        composeRule.onNodeWithTag("folder_row_folder-login-app").performTouchInput {
+            down(center)
+            advanceEventTime(650L)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, dragDistance), delayMillis = 120L)
+            up()
+        }
+        composeRule.waitForIdle()
+
+        // Legacy edit mode must NOT appear
+        composeRule.onNodeWithTag("folders_done_editing_button").assertDoesNotExist()
+        // Folder remains at its new dropped position and was NOT opened on drop
+        assertEquals(null, selectedFolder)
+        val newCustomOrder = foldersState.filter { !it.isSystemRoot && it.id != "notas" }.map { it.id }
+        assertTrue(newCustomOrder.indexOf("folder-login-app") > newCustomOrder.indexOf("folder-casa-reforma"))
+
+        // Subsequent normal tap still opens the folder
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.onNodeWithTag("folder_row_folder-login-app").performClick()
+        composeRule.waitForIdle()
+        assertEquals("folder-login-app", selectedFolder)
     }
 }

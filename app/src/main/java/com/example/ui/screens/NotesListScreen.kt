@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,13 +42,10 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ViewList
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,8 +66,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -87,6 +90,7 @@ import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.AppleFolderIcon
 import com.example.ui.theme.AnoteColors
 import com.example.ui.viewmodel.NotesViewModel
+import com.example.utils.RichTextSpans
 import kotlin.math.roundToInt
 
 private val GROUP_ORDER = listOf("Hoje", "Ontem", "Últimos 7 Dias", "Anteriores")
@@ -103,6 +107,8 @@ fun NotesListScreen(
     selectedNoteIds: Set<String>,
     hasUnlockedNotes: Boolean,
     isTrash: Boolean,
+    isGalleryView: Boolean = false,
+    onToggleViewMode: (() -> Unit)? = null,
     onSearchChange: (String) -> Unit,
     onSelectFolder: (String) -> Unit = {},
     onSetSelectionMode: (Boolean) -> Unit,
@@ -119,11 +125,26 @@ fun NotesListScreen(
     onPurgeNote: (String) -> Unit,
     onPurgeTrash: () -> Unit
 ) {
-    var showPopoverMenu by remember { mutableStateOf(false) }
-    var isGalleryView by remember { mutableStateOf(false) }
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var localGalleryView by remember { mutableStateOf(isGalleryView) }
+    val activeGalleryView = if (onToggleViewMode != null) isGalleryView else localGalleryView
     var showMoveSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showPurgeTrashConfirm by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    val showSearchBar = isSearchOpen || searchQuery.isNotEmpty()
+
+    LaunchedEffect(currentFolder.id) {
+        if (searchQuery.isEmpty()) {
+            isSearchOpen = false
+        }
+    }
+
+    BackHandler(enabled = showSearchBar && !isSelectionMode) {
+        isSearchOpen = false
+        onSearchChange("")
+    }
 
     val pinnedNotes = remember(notes, isTrash) {
         if (isTrash) emptyList() else notes.filter { it.isPinned }
@@ -209,63 +230,65 @@ fun NotesListScreen(
 
                 Box(modifier = Modifier.align(Alignment.CenterEnd)) {
                     if (!isSelectionMode) {
-                        IconButton(
-                            onClick = { showPopoverMenu = true },
-                            modifier = Modifier.testTag("notes_list_more_button")
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
-                                    .border(1.6.dp, AnoteColors.AmberDark, CircleShape),
+                                    .size(width = 44.dp, height = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (showSearchBar) {
+                                            isSearchOpen = false
+                                            onSearchChange("")
+                                        } else {
+                                            isSearchOpen = true
+                                        }
+                                    }
+                                    .testTag("notes_search_button"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.MoreHoriz,
-                                    contentDescription = "Opções da lista",
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = "Buscar notas",
                                     tint = AnoteColors.AmberDark,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(26.dp)
                                 )
                             }
-                        }
-
-                        DropdownMenu(
-                            expanded = showPopoverMenu,
-                            onDismissRequest = { showPopoverMenu = false },
-                            containerColor = Color.White
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (isGalleryView) "Ver como Lista" else "Ver como Galeria",
-                                        fontSize = 16.sp
-                                    )
-                                },
-                                trailingIcon = {
-                                    Icon(
-                                        imageVector = if (isGalleryView) Icons.Filled.ViewList else Icons.Filled.GridView,
-                                        contentDescription = null,
-                                        tint = AnoteColors.TextSecondary
-                                    )
-                                },
-                                onClick = {
-                                    isGalleryView = !isGalleryView
-                                    showPopoverMenu = false
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Selecionar Notas", fontSize = 16.sp) },
-                                trailingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.CheckCircleOutline,
-                                        contentDescription = null,
-                                        tint = AnoteColors.TextSecondary
-                                    )
-                                },
-                                onClick = {
-                                    onSetSelectionMode(true)
-                                    showPopoverMenu = false
-                                }
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 44.dp, height = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        if (onToggleViewMode != null) {
+                                            onToggleViewMode()
+                                        } else {
+                                            localGalleryView = !localGalleryView
+                                        }
+                                    }
+                                    .testTag("notes_view_mode_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (activeGalleryView) Icons.Filled.ViewList else Icons.Filled.GridView,
+                                    contentDescription = if (activeGalleryView) "Ver como lista" else "Ver como grade compacta",
+                                    tint = AnoteColors.AmberDark,
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 44.dp, height = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onSetSelectionMode(true) }
+                                    .testTag("notes_select_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircleOutline,
+                                    contentDescription = "Selecionar notas",
+                                    tint = AnoteColors.AmberDark,
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
                         }
                     } else {
                         TextButton(onClick = { onSetSelectionMode(false) }) {
@@ -401,30 +424,108 @@ fun NotesListScreen(
             }
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            AppWatermark(
-                modifier = Modifier.align(Alignment.Center),
-                size = 240.dp,
-                markOpacity = 0.24f,
-                taglineOpacity = 0.46f
-            )
-
-            if (!isGalleryView) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+            AnimatedVisibility(visible = showSearchBar && !isSelectionMode) {
+                LaunchedEffect(Unit) {
+                    runCatching { searchFocusRequester.requestFocus() }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    item {
-                        NotesHeaderAndSearch(
-                            folderName = currentFolder.name,
-                            searchQuery = searchQuery,
-                            onSearchChange = onSearchChange
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AnoteColors.BgSearch)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Buscar pastas ou notas",
+                            tint = AnoteColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Buscar pastas e notas",
+                                    fontSize = 15.sp,
+                                    color = AnoteColors.TextSecondary
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchChange,
+                                singleLine = true,
+                                textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),
+                                cursorBrush = SolidColor(AnoteColors.AmberDark),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                                    .testTag("notes_search_input")
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(AnoteColors.TextSecondary)
+                                    .clickable { onSearchChange("") }
+                                    .testTag("notes_search_clear_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Limpar busca",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
                     }
+                    TextButton(
+                        onClick = {
+                            isSearchOpen = false
+                            onSearchChange("")
+                        },
+                        modifier = Modifier.testTag("notes_search_cancel_button")
+                    ) {
+                        Text("Cancelar", color = AnoteColors.AmberDark, fontSize = 15.sp)
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                AppWatermark(
+                    modifier = Modifier.align(Alignment.Center),
+                    size = 240.dp,
+                    markOpacity = 0.24f,
+                    taglineOpacity = 0.46f
+                )
+
+                if (!activeGalleryView) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        item {
+                            NotesFolderTitleHeader(folderName = currentFolder.name)
+                        }
 
                     if (searchQuery.isNotBlank() && matchingFolders.isNotEmpty() && !isTrash) {
                         item {
@@ -437,7 +538,7 @@ fun NotesListScreen(
                             )
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = AnoteColors.BgCard.copy(alpha = 0.88f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
@@ -492,10 +593,10 @@ fun NotesListScreen(
                         item {
                             Text(
                                 text = "Fixadas",
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AnoteColors.TextSecondary,
-                                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                             )
                             NoteGroupCard(
                                 notes = pinnedNotes,
@@ -509,7 +610,7 @@ fun NotesListScreen(
                                 onRestoreNote = onRestoreNote,
                                 onPurgeNote = onPurgeNote
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                         }
                     }
 
@@ -518,10 +619,10 @@ fun NotesListScreen(
                             item(key = groupTitle) {
                                 Text(
                                     text = groupTitle,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = AnoteColors.TextSecondary,
-                                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                                    modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                                 )
                                 NoteGroupCard(
                                     notes = itemsList,
@@ -535,7 +636,7 @@ fun NotesListScreen(
                                     onRestoreNote = onRestoreNote,
                                     onPurgeNote = onPurgeNote
                                 )
-                                Spacer(modifier = Modifier.height(14.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
                             }
                         }
                     } else if (pinnedNotes.isEmpty() && matchingFolders.isEmpty()) {
@@ -554,33 +655,31 @@ fun NotesListScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize()
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("notes_compact_grid")
                 ) {
-                    item(span = { GridItemSpan(2) }) {
-                        NotesHeaderAndSearch(
-                            folderName = currentFolder.name,
-                            searchQuery = searchQuery,
-                            onSearchChange = onSearchChange
-                        )
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        NotesFolderTitleHeader(folderName = currentFolder.name)
                     }
 
                     if (searchQuery.isNotBlank() && matchingFolders.isNotEmpty() && !isTrash) {
-                        item(span = { GridItemSpan(2) }) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
                             Column {
                                 Text(
                                     text = "Pastas",
-                                    fontSize = 13.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = AnoteColors.TextSecondary,
                                     modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = Color.White.copy(alpha = 0.85f),
+                                    color = AnoteColors.BgCard.copy(alpha = 0.88f),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
@@ -631,8 +730,60 @@ fun NotesListScreen(
                         }
                     }
 
-                    if (notes.isEmpty() && matchingFolders.isEmpty()) {
-                        item(span = { GridItemSpan(2) }) {
+                    if (pinnedNotes.isNotEmpty()) {
+                        item(key = "grid_header_pinned", span = { GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                text = "Fixadas",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AnoteColors.TextSecondary,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                            )
+                        }
+                        items(pinnedNotes, key = { "grid_pinned_${it.id}" }) { note ->
+                            GalleryNoteCard(
+                                note = note,
+                                isTrash = false,
+                                isSelectionMode = isSelectionMode,
+                                isSelected = selectedNoteIds.contains(note.id),
+                                onOpen = {
+                                    if (isSelectionMode) onToggleSelectNote(note.id)
+                                    else onOpenNote(note)
+                                },
+                                onRestore = { onRestoreNote(note.id) },
+                                onPurge = { onPurgeNote(note.id) }
+                            )
+                        }
+                    }
+
+                    if (groupedNotes.isNotEmpty()) {
+                        groupedNotes.forEach { (groupTitle, itemsList) ->
+                            item(key = "grid_header_$groupTitle", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(
+                                    text = groupTitle,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AnoteColors.TextSecondary,
+                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                                )
+                            }
+                            items(itemsList, key = { "grid_${it.id}" }) { note ->
+                                GalleryNoteCard(
+                                    note = note,
+                                    isTrash = isTrash,
+                                    isSelectionMode = isSelectionMode,
+                                    isSelected = selectedNoteIds.contains(note.id),
+                                    onOpen = {
+                                        if (isSelectionMode) onToggleSelectNote(note.id)
+                                        else onOpenNote(note)
+                                    },
+                                    onRestore = { onRestoreNote(note.id) },
+                                    onPurge = { onPurgeNote(note.id) }
+                                )
+                            }
+                        }
+                    } else if (pinnedNotes.isEmpty() && matchingFolders.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(
                                 text = emptyMessage,
                                 fontSize = 15.sp,
@@ -643,18 +794,9 @@ fun NotesListScreen(
                                     .padding(vertical = 40.dp)
                             )
                         }
-                    } else if (notes.isNotEmpty()) {
-                        items(notes, key = { it.id }) { note ->
-                            GalleryNoteCard(
-                                note = note,
-                                isTrash = isTrash,
-                                onOpen = { onOpenNote(note) },
-                                onRestore = { onRestoreNote(note.id) },
-                                onPurge = { onPurgeNote(note.id) }
-                            )
-                        }
                     }
                 }
+            }
             }
         }
     }
@@ -685,7 +827,7 @@ fun NotesListScreen(
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = AnoteColors.BgCard,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     val movable = folders.filter { !it.isSystemRoot && it.id != "trash" }
@@ -747,82 +889,17 @@ fun NotesListScreen(
 }
 
 @Composable
-private fun NotesHeaderAndSearch(
-    folderName: String,
-    searchQuery: String,
-    onSearchChange: (String) -> Unit
+private fun NotesFolderTitleHeader(
+    folderName: String
 ) {
-    val searchFocusRequester = remember { FocusRequester() }
-    Column {
-        Text(
-            text = folderName,
-            fontSize = 24.sp,
-            lineHeight = 30.sp,
-            fontWeight = FontWeight.Bold,
-            color = AnoteColors.TextPrimary,
-            modifier = Modifier.padding(bottom = 10.dp)
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .clickable { searchFocusRequester.requestFocus() },
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(AnoteColors.BgSearch)
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = "Buscar pastas ou notas",
-                    tint = AnoteColors.TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (searchQuery.isEmpty()) {
-                        Text("Buscar pastas e notas", fontSize = 16.sp, color = AnoteColors.TextSecondary)
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchChange,
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = 16.sp, color = AnoteColors.TextPrimary),
-                        cursorBrush = SolidColor(AnoteColors.AmberDark),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(searchFocusRequester)
-                            .testTag("notes_search_input")
-                    )
-                }
-                if (searchQuery.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(AnoteColors.TextSecondary)
-                            .clickable { onSearchChange("") }
-                            .testTag("notes_search_clear_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Limpar busca",
-                            tint = Color.White,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-    }
+    Text(
+        text = folderName,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        fontWeight = FontWeight.Bold,
+        color = AnoteColors.TextPrimary,
+        modifier = Modifier.padding(bottom = 10.dp)
+    )
 }
 
 @Composable
@@ -840,10 +917,11 @@ private fun NoteGroupCard(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = Color.White.copy(alpha = 0.80f),
+        color = AnoteColors.BgCard.copy(alpha = 0.88f),
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(10.dp))
     ) {
         Column {
             notes.forEachIndexed { idx, note ->
@@ -884,9 +962,41 @@ private fun TrashNoteRow(
     onPurge: () -> Unit
 ) {
     val remaining = NotesViewModel.daysUntilPurge(note.deletedAt)
+    val isDark = AnoteColors.isDark
+    val accentColor = remember(note.pageColor) { RichTextSpans.parseHexColor(note.pageColor) }
+    val paperBg = remember(note.pageColor, isDark) { note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) } }
+    val showLines = note.pageBackground == "lines"
+    val lineColor = remember(accentColor) { accentColor?.copy(alpha = 0.24f) ?: AnoteColors.Divider }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .drawBehind {
+                if (paperBg != null) {
+                    drawRect(color = paperBg.copy(alpha = 0.92f))
+                }
+                if (showLines) {
+                    val step = 13.dp.toPx()
+                    val stroke = 0.8.dp.toPx()
+                    var y = step
+                    while (y < size.height - 2f) {
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = stroke
+                        )
+                        y += step
+                    }
+                }
+                if (accentColor != null) {
+                    drawRect(
+                        color = accentColor,
+                        topLeft = Offset.Zero,
+                        size = Size(4.dp.toPx(), size.height)
+                    )
+                }
+            }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -934,6 +1044,19 @@ private fun SwipeableNoteRow(
     var rawOffset by remember(note.id) { mutableFloatStateOf(0f) }
     val animatedOffset by animateFloatAsState(targetValue = rawOffset, label = "swipeOffset")
 
+    val isDark = AnoteColors.isDark
+    val accentColor = remember(note.pageColor) { RichTextSpans.parseHexColor(note.pageColor) }
+    val paperBg = remember(note.pageColor, isDark) { note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) } }
+    val showLines = note.pageBackground == "lines"
+    val lineColor = remember(accentColor) { accentColor?.copy(alpha = 0.24f) ?: AnoteColors.Divider }
+    val isSwiping = animatedOffset > 0.5f
+    val rowBgColor = when {
+        paperBg != null -> paperBg.copy(alpha = if (isSwiping) 1f else 0.94f)
+        isSelected -> AnoteColors.BgSelection.copy(alpha = if (isSwiping) 1f else 0.94f)
+        isSwiping -> AnoteColors.BgCard
+        else -> Color.Transparent
+    }
+
     val snippet = remember(note.body, note.checklist) {
         val trimmed = note.body.trim()
         when {
@@ -945,7 +1068,7 @@ private fun SwipeableNoteRow(
 
     Box(modifier = Modifier.fillMaxWidth()) {
         // Revealed orange pin action behind only while actively swiping
-        if (!isSelectionMode && animatedOffset > 0.5f) {
+        if (!isSelectionMode && isSwiping) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -966,7 +1089,32 @@ private fun SwipeableNoteRow(
             modifier = Modifier
                 .offset { IntOffset(animatedOffset.roundToInt(), 0) }
                 .fillMaxWidth()
-                .background(if (animatedOffset > 0.5f) Color.White else Color.Transparent)
+                .drawBehind {
+                    if (rowBgColor != Color.Transparent) {
+                        drawRect(color = rowBgColor)
+                    }
+                    if (showLines) {
+                        val step = 13.dp.toPx()
+                        val stroke = 0.8.dp.toPx()
+                        var y = step
+                        while (y < size.height - 2f) {
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(0f, y),
+                                end = Offset(size.width, y),
+                                strokeWidth = stroke
+                            )
+                            y += step
+                        }
+                    }
+                    if (accentColor != null) {
+                        drawRect(
+                            color = accentColor,
+                            topLeft = Offset.Zero,
+                            size = Size(4.dp.toPx(), size.height)
+                        )
+                    }
+                }
                 .pointerInput(isSelectionMode, note.id) {
                     if (!isSelectionMode) {
                         detectHorizontalDragGestures(
@@ -988,16 +1136,16 @@ private fun SwipeableNoteRow(
                     }
                 }
                 .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 9.dp)
                 .testTag("note_row_${note.id}"),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isSelectionMode) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) AnoteColors.AmberDark else Color.White)
+                        .background(if (isSelected) AnoteColors.AmberDark else AnoteColors.BgCard)
                         .border(
                             width = 1.5.dp,
                             color = if (isSelected) AnoteColors.AmberDark else AnoteColors.TextTertiary,
@@ -1010,11 +1158,11 @@ private fun SwipeableNoteRow(
                             imageVector = Icons.Filled.Check,
                             contentDescription = "Selecionada",
                             tint = Color.White,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
             }
 
             if (note.isLocked) {
@@ -1022,16 +1170,16 @@ private fun SwipeableNoteRow(
                     imageVector = if (note.isLockedClosed) Icons.Filled.Lock else Icons.Filled.LockOpen,
                     contentDescription = if (note.isLockedClosed) "Bloqueada" else "Desbloqueada",
                     tint = if (note.isLockedClosed) AnoteColors.AmberDark else AnoteColors.Amber,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(16.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
             }
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = note.title.ifBlank { "Sem título" },
-                        fontSize = 17.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AnoteColors.TextPrimary,
                         maxLines = 1,
@@ -1039,26 +1187,26 @@ private fun SwipeableNoteRow(
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (note.isPinned) {
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Icon(
                             imageVector = Icons.Filled.PushPin,
                             contentDescription = "Fixada",
                             tint = AnoteColors.OrangePin,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(1.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = NotesViewModel.formatTime(note.updatedAt, note.timeFormatted),
-                        fontSize = 14.sp,
+                        fontSize = 12.sp,
                         color = AnoteColors.TextPrimary.copy(alpha = 0.7f)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (note.isLockedClosed) "Nota Bloqueada" else snippet,
-                        fontSize = 14.sp,
+                        fontSize = 12.sp,
                         color = AnoteColors.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1067,7 +1215,7 @@ private fun SwipeableNoteRow(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "📁 $folderName",
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         color = AnoteColors.TextSecondary.copy(alpha = 0.8f),
                         maxLines = 1
                     )
@@ -1081,56 +1229,162 @@ private fun SwipeableNoteRow(
 private fun GalleryNoteCard(
     note: Note,
     isTrash: Boolean,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onOpen: () -> Unit,
     onRestore: () -> Unit,
     onPurge: () -> Unit
 ) {
+    val isDark = AnoteColors.isDark
+    val accentColor = remember(note.pageColor) { RichTextSpans.parseHexColor(note.pageColor) }
+    val paperBg = remember(note.pageColor, isDark) { note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) } }
+    val showLines = note.pageBackground == "lines"
+    val lineColor = remember(accentColor) { accentColor?.copy(alpha = 0.24f) ?: AnoteColors.Divider }
+    val cardBgColor = when {
+        paperBg != null -> paperBg.copy(alpha = 0.94f)
+        isSelected -> AnoteColors.BgSelection.copy(alpha = 0.94f)
+        else -> AnoteColors.BgCard.copy(alpha = 0.88f)
+    }
+    val borderColor = when {
+        isSelected -> AnoteColors.AmberDark
+        accentColor != null -> accentColor.copy(alpha = 0.60f)
+        else -> AnoteColors.Divider
+    }
+
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Color.White.copy(alpha = 0.80f),
+        shape = RoundedCornerShape(10.dp),
+        color = cardBgColor,
         modifier = Modifier
             .fillMaxWidth()
-            .height(132.dp)
-            .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
+            .height(100.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(10.dp)
+            )
             .clickable(enabled = !isTrash, onClick = onOpen)
+            .testTag("note_grid_card_${note.id}")
     ) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    if (showLines) {
+                        val step = 14.dp.toPx()
+                        val stroke = 0.8.dp.toPx()
+                        var y = step
+                        while (y < size.height - 2f) {
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(0f, y),
+                                end = Offset(size.width, y),
+                                strokeWidth = stroke
+                            )
+                            y += step
+                        }
+                    }
+                    if (accentColor != null) {
+                        drawRect(
+                            color = accentColor,
+                            topLeft = Offset.Zero,
+                            size = Size(size.width, 3.dp.toPx())
+                        )
+                    }
+                }
+                .padding(8.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text(
-                    text = note.title.ifBlank { "Sem título" },
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AnoteColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!isTrash) {
-                    Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isSelectionMode) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) AnoteColors.AmberDark else AnoteColors.BgCard)
+                                .border(
+                                    width = 1.5.dp,
+                                    color = if (isSelected) AnoteColors.AmberDark else AnoteColors.TextTertiary,
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Selecionada",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    if (note.isLocked) {
+                        Icon(
+                            imageVector = if (note.isLockedClosed) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                            contentDescription = null,
+                            tint = if (note.isLockedClosed) AnoteColors.AmberDark else AnoteColors.Amber,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                    }
                     Text(
-                        text = if (note.isLockedClosed) "🔒 Nota Bloqueada" else (note.body.ifBlank { "Nenhum texto adicional" }),
-                        fontSize = 12.sp,
-                        color = AnoteColors.TextSecondary,
-                        maxLines = 3,
+                        text = note.title.ifBlank { "Sem título" },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AnoteColors.TextPrimary,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        lineHeight = 16.sp
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (note.isPinned) {
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Icon(
+                            imageVector = Icons.Filled.PushPin,
+                            contentDescription = "Fixada",
+                            tint = AnoteColors.OrangePin,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
+                if (!isTrash) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    val preview = when {
+                        note.isLockedClosed -> "Nota Bloqueada"
+                        note.body.isNotBlank() -> note.body.trim()
+                        !note.checklist.isNullOrEmpty() -> "${note.checklist.size} itens na lista"
+                        else -> "Nenhum texto adicional"
+                    }
+                    Text(
+                        text = preview,
+                        fontSize = 11.sp,
+                        color = AnoteColors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 14.sp
                     )
                 }
             }
             if (isTrash) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
                         text = "Restaurar",
-                        fontSize = 13.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = AnoteColors.AmberDark,
                         modifier = Modifier.clickable(onClick = onRestore)
                     )
                     Text(
                         text = "Apagar",
-                        fontSize = 13.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = AnoteColors.RedDelete,
                         modifier = Modifier.clickable(onClick = onPurge)
@@ -1139,7 +1393,7 @@ private fun GalleryNoteCard(
             } else {
                 Text(
                     text = NotesViewModel.formatTime(note.updatedAt, note.timeFormatted),
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     color = AnoteColors.TextSecondary
                 )
             }

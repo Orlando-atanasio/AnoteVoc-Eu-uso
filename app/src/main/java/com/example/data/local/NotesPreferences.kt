@@ -26,10 +26,20 @@ class NotesPreferences(private val context: Context) {
         private val KEY_AUTO_SORT_SET = booleanPreferencesKey("auto_sort_set")
         private val KEY_AUTO_SORT_VAL = booleanPreferencesKey("auto_sort_val")
         private val KEY_PROFILE_JSON = stringPreferencesKey("user_profile_v1")
+        private val KEY_NOTES_GALLERY_VIEW = booleanPreferencesKey("notes_gallery_view")
+        private val KEY_DARK_MODE = booleanPreferencesKey("dark_mode")
     }
 
     val autoSortChecklistFlow: Flow<Boolean?> = context.anoteDataStore.data.map { prefs ->
         if (prefs[KEY_AUTO_SORT_SET] == true) prefs[KEY_AUTO_SORT_VAL] ?: false else null
+    }
+
+    val notesGalleryViewFlow: Flow<Boolean> = context.anoteDataStore.data.map { prefs ->
+        prefs[KEY_NOTES_GALLERY_VIEW] == true
+    }
+
+    val isDarkModeFlow: Flow<Boolean> = context.anoteDataStore.data.map { prefs ->
+        prefs[KEY_DARK_MODE] == true
     }
 
     val userProfileFlow: Flow<UserProfile> = context.anoteDataStore.data.map { prefs ->
@@ -90,6 +100,18 @@ class NotesPreferences(private val context: Context) {
     suspend fun saveUserProfile(profile: UserProfile) {
         context.anoteDataStore.edit {
             it[KEY_PROFILE_JSON] = gson.toJson(profile)
+        }
+    }
+
+    suspend fun setNotesGalleryView(enabled: Boolean) {
+        context.anoteDataStore.edit {
+            it[KEY_NOTES_GALLERY_VIEW] = enabled
+        }
+    }
+
+    suspend fun setDarkMode(enabled: Boolean) {
+        context.anoteDataStore.edit {
+            it[KEY_DARK_MODE] = enabled
         }
     }
 }

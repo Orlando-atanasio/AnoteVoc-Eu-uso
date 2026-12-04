@@ -4,16 +4,23 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,33 +29,39 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.RemoveCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,17 +76,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -91,7 +108,9 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -105,29 +124,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import com.example.R
 import com.example.data.model.Folder
 import com.example.data.model.Note
-import com.example.data.model.UserProfile
 import com.example.ui.components.AppWatermark
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.AppleFolderIcon
 import com.example.ui.components.ApplePromptDialog
-import com.example.ui.components.ProfileSheet
 import com.example.ui.theme.AnoteColors
 import com.example.ui.viewmodel.NotesViewModel
 import com.example.utils.BackupManager
-import com.example.utils.ImageUtils
 import com.example.utils.ParsedBackup
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FoldersScreen(
     folders: List<Folder>,
     activeFolderId: String,
     isDrawerOpen: Boolean,
-    profile: UserProfile,
+    isDarkMode: Boolean = false,
     trashCount: Int,
     autoSortChecklist: Boolean?,
     pendingRestore: ParsedBackup?,
@@ -141,7 +161,7 @@ fun FoldersScreen(
     onRenameFolder: (String, String) -> Unit,
     onMoveFolder: (Int, Int) -> Unit,
     onDeleteFolder: (String) -> Unit,
-    onSaveProfile: (UserProfile) -> Unit,
+    onSetDarkMode: (Boolean) -> Unit = {},
     onSetAutoSortChecklist: (Boolean) -> Unit,
     onSaveBackup: (name: String, folder: String) -> Unit,
     onShareBackup: (name: String) -> Unit,
@@ -150,16 +170,21 @@ fun FoldersScreen(
     onCancelRestore: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val listState = rememberLazyListState()
-    var isEditing by remember { mutableStateOf(false) }
     var isSearchOpen by remember { mutableStateOf(false) }
     var sidebarSearchQuery by remember { mutableStateOf("") }
     var showNewFolderSheet by remember { mutableStateOf(false) }
     var deleteTargetId by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<Folder?>(null) }
+    var menuFolderId by remember { mutableStateOf<String?>(null) }
+    var draggedFolderId by remember { mutableStateOf<String?>(null) }
+    var dragStartCustomIndex by remember { mutableIntStateOf(-1) }
+    var dragTranslationY by remember { mutableFloatStateOf(0f) }
+    var dragOrderedCustomFolders by remember { mutableStateOf<List<Folder>?>(null) }
+    var pendingOrderedIds by remember { mutableStateOf<List<String>?>(null) }
+    var suppressNextRowClick by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var showProfile by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
     var pendingBackupKind by remember { mutableStateOf<String?>(null) } // "save" | "share"
     var showNamePrompt by remember { mutableStateOf(false) }
@@ -180,21 +205,115 @@ fun FoldersScreen(
     val customFolders = remember(folders) { folders.filter { !it.isSystemRoot && it.id != "notas" } }
     val folderCount = customFolders.size
 
+    val displayedCustomFolders = remember(customFolders, dragOrderedCustomFolders, pendingOrderedIds) {
+        dragOrderedCustomFolders ?: pendingOrderedIds?.let { ids ->
+            val byId = customFolders.associateBy { it.id }
+            val ordered = ids.mapNotNull { byId[it] }
+            val orderedSet = ordered.map { it.id }.toSet()
+            ordered + customFolders.filter { it.id !in orderedSet }
+        } ?: customFolders
+    }
+    val currentDisplayedCustomFolders by rememberUpdatedState(displayedCustomFolders)
+    val currentOnMoveFolder by rememberUpdatedState(onMoveFolder)
+
+    LaunchedEffect(customFolders, pendingOrderedIds) {
+        val pending = pendingOrderedIds ?: return@LaunchedEffect
+        if (customFolders.map { it.id } == pending) {
+            pendingOrderedIds = null
+        } else {
+            delay(600L)
+            pendingOrderedIds = null
+        }
+    }
+
+    LaunchedEffect(suppressNextRowClick) {
+        if (suppressNextRowClick) {
+            delay(150L)
+            suppressNextRowClick = false
+        }
+    }
+
+    fun trySwapDraggedFolder() {
+        val activeId = draggedFolderId ?: return
+        val list = dragOrderedCustomFolders?.toMutableList() ?: return
+        val curIdx = list.indexOfFirst { it.id == activeId }
+        if (curIdx < 0) return
+
+        val visibleItems = listState.layoutInfo.visibleItemsInfo
+        val draggedItem = visibleItems.firstOrNull { it.key == "folder_card_$activeId" } ?: return
+        val draggedCenter = draggedItem.offset + dragTranslationY + draggedItem.size / 2f
+
+        if (curIdx < list.lastIndex) {
+            val nextId = list[curIdx + 1].id
+            val nextItem = visibleItems.firstOrNull { it.key == "folder_card_$nextId" }
+            if (nextItem != null && draggedCenter > nextItem.offset + nextItem.size / 2f) {
+                val moved = list.removeAt(curIdx)
+                list.add(curIdx + 1, moved)
+                dragTranslationY -= nextItem.size
+                dragOrderedCustomFolders = list
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                return
+            }
+        }
+        if (curIdx > 0) {
+            val prevId = list[curIdx - 1].id
+            val prevItem = visibleItems.firstOrNull { it.key == "folder_card_$prevId" }
+            if (prevItem != null && draggedCenter < prevItem.offset + prevItem.size / 2f) {
+                val moved = list.removeAt(curIdx)
+                list.add(curIdx - 1, moved)
+                dragTranslationY += prevItem.size
+                dragOrderedCustomFolders = list
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+    }
+
+    LaunchedEffect(draggedFolderId) {
+        val activeId = draggedFolderId ?: return@LaunchedEffect
+        val edgePx = with(density) { 56.dp.toPx() }
+        val maxStepPx = with(density) { 10.dp.toPx() }
+        while (draggedFolderId == activeId) {
+            withFrameNanos { }
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            val draggedItem = visibleItems.firstOrNull { it.key == "folder_card_$activeId" }
+            if (draggedItem != null) {
+                val viewportStart = listState.layoutInfo.viewportStartOffset.toFloat()
+                val viewportEnd = listState.layoutInfo.viewportEndOffset.toFloat()
+                val draggedTop = draggedItem.offset + dragTranslationY
+                val draggedBottom = draggedTop + draggedItem.size
+                val scrollDelta = when {
+                    draggedBottom > viewportEnd - edgePx && listState.canScrollForward ->
+                        ((draggedBottom - (viewportEnd - edgePx)) / edgePx).coerceIn(0.2f, 1f) * maxStepPx
+                    draggedTop < viewportStart + edgePx && listState.canScrollBackward ->
+                        -(((viewportStart + edgePx) - draggedTop) / edgePx).coerceIn(0.2f, 1f) * maxStepPx
+                    else -> 0f
+                }
+                if (scrollDelta != 0f) {
+                    val consumed = listState.scrollBy(scrollDelta)
+                    if (consumed != 0f) {
+                        dragTranslationY += consumed
+                        trySwapDraggedFolder()
+                    }
+                }
+            }
+        }
+    }
+
     LaunchedEffect(isDrawerOpen) {
         if (!isDrawerOpen) {
             isSearchOpen = false
             sidebarSearchQuery = ""
-            isEditing = false
+            menuFolderId = null
+            draggedFolderId = null
+            dragStartCustomIndex = -1
+            dragTranslationY = 0f
+            dragOrderedCustomFolders = null
         }
     }
 
-    BackHandler(enabled = isDrawerOpen && (isSearchOpen || isEditing)) {
-        if (isSearchOpen) {
-            isSearchOpen = false
-            sidebarSearchQuery = ""
-        } else if (isEditing) {
-            isEditing = false
-        }
+    BackHandler(enabled = isDrawerOpen && isSearchOpen) {
+        isSearchOpen = false
+        sidebarSearchQuery = ""
     }
 
     Scaffold(
@@ -351,6 +470,7 @@ fun FoldersScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .clickable { showNewFolderSheet = true }
                             .padding(horizontal = 6.dp, vertical = 6.dp)
@@ -372,10 +492,29 @@ fun FoldersScreen(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = folderCount.toString(),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AnoteColors.AmberDark
+                            text = buildAnnotatedString {
+                                withStyle(
+                                    SpanStyle(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AnoteColors.AmberDark
+                                    )
+                                ) {
+                                    append(folderCount.toString())
+                                }
+                                withStyle(
+                                    SpanStyle(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Normal,
+                                        color = AnoteColors.TextSecondary
+                                    )
+                                ) {
+                                    append(if (folderCount == 1) " pasta" else " pastas")
+                                }
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("folders_count_label")
                         )
                     }
 
@@ -476,7 +615,9 @@ fun FoldersScreen(
                 }
             }
 
-            val allCardFolders = remember(systemFolders, customFolders) { systemFolders + customFolders }
+            val allCardFolders = remember(systemFolders, displayedCustomFolders) {
+                systemFolders + displayedCustomFolders
+            }
 
             Box(
                 modifier = Modifier
@@ -489,12 +630,17 @@ fun FoldersScreen(
                             .fillMaxSize()
                             .drawWithContent {
                                 val horizontalInset = 16.dp.toPx()
-                                val visibleCardRows = listState.layoutInfo.visibleItemsInfo.filter {
-                                    (it.key as? String)?.startsWith("folder_card_") == true
+                                val visibleItems = listState.layoutInfo.visibleItemsInfo
+                                var firstRow: LazyListItemInfo? = null
+                                var lastRow: LazyListItemInfo? = null
+                                for (i in visibleItems.indices) {
+                                    val item = visibleItems[i]
+                                    if ((item.key as? String)?.startsWith("folder_card_") == true) {
+                                        if (firstRow == null) firstRow = item
+                                        lastRow = item
+                                    }
                                 }
-                                if (visibleCardRows.isNotEmpty()) {
-                                    val firstRow = visibleCardRows.first()
-                                    val lastRow = visibleCardRows.last()
+                                if (firstRow != null && lastRow != null) {
                                     val topClip = firstRow.offset.toFloat().coerceIn(0f, size.height)
                                     val bottomClip = (lastRow.offset + lastRow.size).toFloat().coerceIn(topClip, size.height)
                                     if (bottomClip > topClip) {
@@ -511,7 +657,9 @@ fun FoldersScreen(
                             }
                     ) {
                         AppWatermark(
-                            modifier = Modifier.align(BiasAlignment(0f, 0.22f)),
+                            modifier = Modifier
+                                .align(BiasAlignment(0f, 0.22f))
+                                .graphicsLayer(),
                             size = 240.dp,
                             markOpacity = 0.62f,
                             taglineOpacity = 0.88f
@@ -542,7 +690,7 @@ fun FoldersScreen(
                             )
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color.White,
+                                color = AnoteColors.BgCard,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
@@ -608,7 +756,7 @@ fun FoldersScreen(
                         if (searchResults.isEmpty() && folderResults.isEmpty()) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color.White,
+                                color = AnoteColors.BgCard,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
@@ -626,7 +774,7 @@ fun FoldersScreen(
                         } else if (searchResults.isNotEmpty()) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color.White,
+                                color = AnoteColors.BgCard,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
@@ -739,26 +887,16 @@ fun FoldersScreen(
                             color = AnoteColors.TextSecondary,
                             letterSpacing = 0.8.sp
                         )
-                        if (isEditing) {
-                            TextButton(
-                                onClick = { isEditing = false },
-                                modifier = Modifier.testTag("folders_done_editing_button")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.done_editing_folders),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AnoteColors.AmberDark
-                                )
-                            }
-                        }
                     }
                 }
 
-                // Virtualized folder rows inside one visual rounded white card (system folders in Windows gold, custom folders in BrandGreen)
+                // Virtualized folder rows inside one visual rounded card (system folders in gold, custom folders with 3-dots menu & hold-to-drag reorder)
                 itemsIndexed(
                     items = allCardFolders,
-                    key = { _, folder -> "folder_card_${folder.id}" }
+                    key = { _, folder -> "folder_card_${folder.id}" },
+                    contentType = { _, folder ->
+                        if (folder.id == "all" || folder.id == "notas") "system_folder" else "custom_folder"
+                    }
                 ) { index, folder ->
                     val isFirst = index == 0
                     val isLast = index == allCardFolders.lastIndex
@@ -768,9 +906,9 @@ fun FoldersScreen(
                     if (isSystem) {
                         val isActive = activeFolderId == folder.id
                         val rowBg = if (isActive) {
-                            Color(0xFFFFFBF0).copy(alpha = 0.80f)
+                            AnoteColors.BgSelection.copy(alpha = 0.88f)
                         } else {
-                            Color.White.copy(alpha = 0.72f)
+                            AnoteColors.BgCard.copy(alpha = 0.78f)
                         }
                         Column(
                             modifier = Modifier
@@ -785,7 +923,7 @@ fun FoldersScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = !isEditing) { onSelectFolder(folder.id) }
+                                    .clickable(enabled = draggedFolderId == null) { onSelectFolder(folder.id) }
                                     .padding(horizontal = 16.dp, vertical = 13.dp)
                                     .testTag("folder_row_${folder.id}"),
                                 verticalAlignment = Alignment.CenterVertically
@@ -827,60 +965,105 @@ fun FoldersScreen(
                             }
                         }
                     } else {
-                        val isActive = activeFolderId == folder.id && !isEditing
-                        val customIndex = index - systemFolders.size
-                        var dragAccum by remember(folder.id) { mutableFloatStateOf(0f) }
-                        val rowBg = if (isActive) {
-                            Color(0xFFF3F8F5).copy(alpha = 0.80f)
-                        } else {
-                            Color.White.copy(alpha = 0.72f)
+                        val isDragged = draggedFolderId == folder.id
+                        val isActive = activeFolderId == folder.id
+                        val rowBg = when {
+                            isDragged -> AnoteColors.BgSelection
+                            isActive -> AnoteColors.BgFolderActiveCustom.copy(alpha = 0.88f)
+                            else -> AnoteColors.BgCard.copy(alpha = 0.78f)
                         }
+                        val rowBorderColor = if (isDragged) AnoteColors.AmberDark else AnoteColors.Divider
+                        val dragScale by animateFloatAsState(
+                            targetValue = if (isDragged) 1.02f else 1f,
+                            animationSpec = tween(durationMillis = 120),
+                            label = "folderDragScale"
+                        )
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .zIndex(if (isDragged) 10f else 0f)
+                                .graphicsLayer {
+                                    if (isDragged) {
+                                        translationY = dragTranslationY
+                                        shadowElevation = 10.dp.toPx()
+                                    }
+                                    scaleX = dragScale
+                                    scaleY = dragScale
+                                }
                                 .folderCardRowChrome(
                                     isFirst = isFirst,
                                     isLast = isLast,
-                                    borderColor = AnoteColors.Divider,
+                                    borderColor = rowBorderColor,
                                     backgroundColor = rowBg
                                 )
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (isEditing) {
-                                                renameTarget = folder
-                                            } else {
-                                                onSelectFolder(folder.id)
+                                    .testTag("folder_row_${folder.id}")
+                                    .pointerInput(folder.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                val snapshot = currentDisplayedCustomFolders
+                                                val startIdx = snapshot.indexOfFirst { it.id == folder.id }
+                                                if (startIdx >= 0) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    menuFolderId = null
+                                                    suppressNextRowClick = true
+                                                    draggedFolderId = folder.id
+                                                    dragStartCustomIndex = startIdx
+                                                    dragTranslationY = 0f
+                                                    dragOrderedCustomFolders = snapshot
+                                                }
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                if (draggedFolderId == folder.id) {
+                                                    dragTranslationY += dragAmount.y
+                                                    trySwapDraggedFolder()
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                if (draggedFolderId == folder.id) {
+                                                    val finalList = dragOrderedCustomFolders
+                                                    val startIdx = dragStartCustomIndex
+                                                    val finalIdx = finalList?.indexOfFirst { it.id == folder.id } ?: -1
+                                                    draggedFolderId = null
+                                                    dragStartCustomIndex = -1
+                                                    dragTranslationY = 0f
+                                                    dragOrderedCustomFolders = null
+                                                    if (finalList != null && startIdx >= 0 && finalIdx >= 0 && finalIdx != startIdx) {
+                                                        pendingOrderedIds = finalList.map { it.id }
+                                                        currentOnMoveFolder(startIdx, finalIdx)
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                if (draggedFolderId == folder.id) {
+                                                    val finalList = dragOrderedCustomFolders
+                                                    val startIdx = dragStartCustomIndex
+                                                    val finalIdx = finalList?.indexOfFirst { it.id == folder.id } ?: -1
+                                                    draggedFolderId = null
+                                                    dragStartCustomIndex = -1
+                                                    dragTranslationY = 0f
+                                                    dragOrderedCustomFolders = null
+                                                    if (finalList != null && startIdx >= 0 && finalIdx >= 0 && finalIdx != startIdx) {
+                                                        pendingOrderedIds = finalList.map { it.id }
+                                                        currentOnMoveFolder(startIdx, finalIdx)
+                                                    }
+                                                }
                                             }
-                                        },
-                                        onLongClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            isEditing = true
-                                        }
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 13.dp)
-                                    .testTag("folder_row_${folder.id}"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (isEditing) {
-                                    IconButton(
-                                        onClick = { deleteTargetId = folder.id },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.RemoveCircle,
-                                            contentDescription = "Apagar pasta ${folder.name}",
-                                            tint = AnoteColors.RedDelete,
-                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                }
-
+                                    .clickable {
+                                        if (!suppressNextRowClick && draggedFolderId == null) {
+                                            onSelectFolder(folder.id)
+                                        }
+                                    }
+                                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 AppleFolderIcon(
                                     modifier = Modifier.size(25.dp),
                                     color = AnoteColors.BrandGreen,
@@ -897,63 +1080,82 @@ fun FoldersScreen(
                                     modifier = Modifier.weight(1f)
                                 )
 
-                                if (!isEditing) {
-                                    Text(
-                                        text = count.toString(),
-                                        fontSize = 17.sp,
-                                        color = AnoteColors.TextSecondary
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = AnoteColors.TextTertiary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.DragIndicator,
-                                        contentDescription = "Arrastar para reordenar",
-                                        tint = AnoteColors.TextTertiary,
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .pointerInput(folder.id, customFolders.size) {
-                                                detectVerticalDragGestures(
-                                                    onDragStart = { dragAccum = 0f },
-                                                    onDragEnd = { dragAccum = 0f },
-                                                    onDragCancel = { dragAccum = 0f },
-                                                    onVerticalDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        dragAccum += dragAmount
-                                                        val threshold = 48f
-                                                        if (customIndex in customFolders.indices) {
-                                                            if (dragAccum > threshold && customIndex < customFolders.lastIndex) {
-                                                                onMoveFolder(customIndex, customIndex + 1)
-                                                                dragAccum = 0f
-                                                            } else if (dragAccum < -threshold && customIndex > 0) {
-                                                                onMoveFolder(customIndex, customIndex - 1)
-                                                                dragAccum = 0f
-                                                            }
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = count.toString(),
+                                    fontSize = 16.sp,
+                                    color = AnoteColors.TextSecondary,
+                                    modifier = Modifier.padding(end = 2.dp)
+                                )
+                                Box {
                                     IconButton(
-                                        onClick = { renameTarget = folder },
-                                        modifier = Modifier.size(32.dp)
+                                        onClick = { menuFolderId = folder.id },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("folder_more_button_${folder.id}")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.Info,
-                                            contentDescription = "Renomear ${folder.name}",
-                                            tint = AnoteColors.AmberDark,
-                                            modifier = Modifier.size(22.dp)
+                                            imageVector = Icons.Filled.MoreVert,
+                                            contentDescription = "Opções da pasta ${folder.name}",
+                                            tint = AnoteColors.TextSecondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuFolderId == folder.id,
+                                        onDismissRequest = { menuFolderId = null },
+                                        containerColor = AnoteColors.BgCard,
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Renomear pasta",
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = AnoteColors.TextPrimary
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Edit,
+                                                    contentDescription = null,
+                                                    tint = AnoteColors.TextPrimary,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                menuFolderId = null
+                                                renameTarget = folder
+                                            },
+                                            modifier = Modifier.testTag("folder_menu_rename_${folder.id}")
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Excluir pasta",
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = AnoteColors.RedDelete
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Delete,
+                                                    contentDescription = null,
+                                                    tint = AnoteColors.RedDelete,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                menuFolderId = null
+                                                deleteTargetId = folder.id
+                                            },
+                                            modifier = Modifier.testTag("folder_menu_delete_${folder.id}")
                                         )
                                     }
                                 }
                             }
-                            if (!isLast) {
+                            if (!isLast && !isDragged) {
                                 HorizontalDivider(
                                     color = AnoteColors.Divider,
                                     modifier = Modifier.padding(horizontal = 16.dp)
@@ -969,7 +1171,7 @@ fun FoldersScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = Color.White,
+                            color = AnoteColors.BgCard,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
@@ -1015,55 +1217,11 @@ fun FoldersScreen(
                 item(key = "bottom_spacer") { Spacer(modifier = Modifier.height(24.dp)) }
             }
 
-                // Interactive vertical scrollbar track + draggable thumb
-                val canScroll = listState.canScrollForward || listState.canScrollBackward
-                if (canScroll) {
-                    val layoutInfo = listState.layoutInfo
-                    val totalCount = layoutInfo.totalItemsCount.coerceAtLeast(1)
-                    val visibleItems = layoutInfo.visibleItemsInfo
-                    val visibleCount = visibleItems.size.coerceAtLeast(1)
-                    val firstIndex = listState.firstVisibleItemIndex
-                    val firstItemSize = visibleItems.firstOrNull()?.size?.coerceAtLeast(1) ?: 1
-                    val subItemOffset = (listState.firstVisibleItemScrollOffset.toFloat() / firstItemSize.toFloat()).coerceIn(0f, 1f)
-                    val thumbFraction = (visibleCount.toFloat() / totalCount.toFloat()).coerceIn(0.14f, 0.85f)
-                    val maxIndex = (totalCount - visibleCount).coerceAtLeast(1)
-                    val scrollProgress = ((firstIndex + subItemOffset) / maxIndex.toFloat()).coerceIn(0f, 1f)
-                    val latestThumbFraction by androidx.compose.runtime.rememberUpdatedState(thumbFraction)
-
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .width(20.dp)
-                            .padding(vertical = 8.dp, horizontal = 3.dp)
-                            .testTag("folders_scrollbar")
-                            .pointerInput(Unit) {
-                                detectVerticalDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    val trackHeight = size.height.toFloat().coerceAtLeast(1f)
-                                    val avgContentHeight = trackHeight / latestThumbFraction.coerceAtLeast(0.05f)
-                                    val scrollDelta = (dragAmount / trackHeight) * avgContentHeight
-                                    scope.launch {
-                                        listState.scrollBy(scrollDelta)
-                                    }
-                                }
-                            }
-                    ) {
-                        val trackDp = maxHeight
-                        val thumbHeightDp = trackDp * thumbFraction
-                        val topOffsetDp = (trackDp - thumbHeightDp) * scrollProgress
-                        Box(
-                            modifier = Modifier
-                                .offset(y = topOffsetDp)
-                                .width(5.dp)
-                                .height(thumbHeightDp)
-                                .align(Alignment.TopCenter)
-                                .clip(CircleShape)
-                                .background(AnoteColors.TextSecondary.copy(alpha = 0.45f))
-                                .testTag("folders_scrollbar_thumb")
-                        )
-                    }
-                }
+                // Smooth interactive vertical scrollbar (zero recomposition/relayout during scroll)
+                FoldersVerticalScrollbar(
+                    listState = listState,
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                )
             }
         }
     }
@@ -1116,40 +1274,15 @@ fun FoldersScreen(
     // Settings Sheet (Catraca)
     if (showSettings) {
         SettingsSheet(
-            profile = profile,
-            trashCount = trashCount,
+            isDarkMode = isDarkMode,
             autoSortChecklist = autoSortChecklist == true,
             onDismiss = { showSettings = false },
-            onOpenProfile = {
-                showSettings = false
-                showProfile = true
-            },
+            onSelectDarkMode = onSetDarkMode,
             onOpenBackup = {
                 showSettings = false
                 showBackupSheet = true
             },
-            onToggleAutoSortChecklist = onSetAutoSortChecklist,
-            onOrganizeFolders = {
-                showSettings = false
-                isEditing = true
-            },
-            onOpenTrash = {
-                showSettings = false
-                onSelectFolder("trash")
-            }
-        )
-    }
-
-    // Profile Sheet
-    if (showProfile) {
-        ProfileSheet(
-            profile = profile,
-            onDismiss = { showProfile = false },
-            onSave = onSaveProfile,
-            onOpenBackup = {
-                showProfile = false
-                showBackupSheet = true
-            }
+            onToggleAutoSortChecklist = onSetAutoSortChecklist
         )
     }
 
@@ -1176,7 +1309,7 @@ fun FoldersScreen(
                 )
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = AnoteColors.BgCard,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
@@ -1230,7 +1363,7 @@ fun FoldersScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = AnoteColors.BgCard,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
@@ -1283,10 +1416,9 @@ fun FoldersScreen(
     }
 
     if (pendingRestore != null) {
-        val profilePart = if (pendingRestore.profile != null) " e o perfil (foto, nome e contatos)" else ""
         AppleConfirmDialog(
             title = "Restaurar backup?",
-            message = "${pendingRestore.notes.size} nota(s), ${pendingRestore.folders.size} pasta(s)$profilePart serão somados aos atuais, sem duplicar nem apagar nada.",
+            message = "${pendingRestore.notes.size} nota(s) e ${pendingRestore.folders.size} pasta(s) serão somadas às atuais, sem duplicar nem apagar nada.",
             confirmText = "Restaurar",
             cancelText = "Cancelar",
             onConfirm = onConfirmRestore,
@@ -1312,7 +1444,7 @@ private fun NewFolderSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.White)
+                    .background(AnoteColors.BgCard)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1345,7 +1477,7 @@ private fun NewFolderSheet(
             Box(modifier = Modifier.padding(16.dp)) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = AnoteColors.BgCard,
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
@@ -1396,20 +1528,13 @@ private fun NewFolderSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(
-    profile: UserProfile,
-    trashCount: Int,
+    isDarkMode: Boolean,
     autoSortChecklist: Boolean,
     onDismiss: () -> Unit,
-    onOpenProfile: () -> Unit,
+    onSelectDarkMode: (Boolean) -> Unit,
     onOpenBackup: () -> Unit,
-    onToggleAutoSortChecklist: (Boolean) -> Unit,
-    onOrganizeFolders: () -> Unit,
-    onOpenTrash: () -> Unit
+    onToggleAutoSortChecklist: (Boolean) -> Unit
 ) {
-    val avatarBitmap = remember(profile.photo) {
-        ImageUtils.decodeSampledBitmap(profile.photo, 128)
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1425,7 +1550,7 @@ private fun SettingsSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.White)
+                    .background(AnoteColors.BgCard)
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1452,102 +1577,102 @@ private fun SettingsSheet(
             HorizontalDivider(color = AnoteColors.Divider)
 
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Profile entry
+                // Day / Night Mode Card
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = AnoteColors.BgCard,
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
-                        .clickable { onOpenProfile() }
-                        .testTag("settings_profile_row")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
+                        Text(
+                            text = "Aparência",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AnoteColors.TextSecondary
+                        )
+                        Row(
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(AnoteColors.BgGrouped)
-                                .border(1.5.dp, AnoteColors.Amber, CircleShape)
-                                .padding(2.dp)
-                                .clip(CircleShape)
-                                .background(AnoteColors.Divider),
-                            contentAlignment = Alignment.Center
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (avatarBitmap != null) {
-                                val t = profile.photoTransform
-                                Image(
-                                    bitmap = avatarBitmap.asImageBitmap(),
-                                    contentDescription = "Foto do usuário",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            if (t != null) {
-                                                translationX = t.x * 0.35f
-                                                translationY = t.y * 0.35f
-                                                rotationZ = t.rotate
-                                                scaleX = t.scale
-                                                scaleY = t.scale
-                                            }
-                                        }
-                                )
-                            } else if (profile.name.trim().isNotEmpty()) {
-                                Text(
-                                    text = profile.name.trim().first().uppercase(),
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AnoteColors.TextSecondary
-                                )
-                            } else {
+                            val dayActive = !isDarkMode
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (dayActive) AnoteColors.AmberDark else Color.Transparent)
+                                    .testTag("settings_theme_day_button")
+                                    .clickable { onSelectDarkMode(false) }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Person,
-                                    contentDescription = null,
-                                    tint = AnoteColors.TextSecondary,
-                                    modifier = Modifier.size(22.dp)
+                                    imageVector = Icons.Filled.LightMode,
+                                    contentDescription = "Modo Dia",
+                                    tint = if (dayActive) Color.White else AnoteColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Modo Dia",
+                                    fontSize = 15.sp,
+                                    fontWeight = if (dayActive) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (dayActive) Color.White else AnoteColors.TextPrimary
+                                )
+                            }
+
+                            val nightActive = isDarkMode
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (nightActive) AnoteColors.AmberDark else Color.Transparent)
+                                    .testTag("settings_theme_night_button")
+                                    .clickable { onSelectDarkMode(true) }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DarkMode,
+                                    contentDescription = "Modo Noite",
+                                    tint = if (nightActive) Color.White else AnoteColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Modo Noite",
+                                    fontSize = 15.sp,
+                                    fontWeight = if (nightActive) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (nightActive) Color.White else AnoteColors.TextPrimary
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = profile.name.trim().ifEmpty { "Perfil do Usuário" },
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AnoteColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = profile.email.trim().ifEmpty {
-                                    profile.phone.trim().ifEmpty { "Foto, nome e contatos" }
-                                },
-                                fontSize = 13.sp,
-                                color = AnoteColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = AnoteColors.TextTertiary
-                        )
                     }
                 }
 
-                // Preferences & actions card
+                // Backup & preferences card
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = AnoteColors.BgCard,
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
@@ -1556,13 +1681,13 @@ private fun SettingsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .testTag("settings_backup_row")
                                 .clickable { onOpenBackup() }
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .testTag("settings_backup_row"),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Backup das notas", fontSize = 17.sp, color = AnoteColors.TextPrimary)
+                                Text("Backup das pastas", fontSize = 17.sp, color = AnoteColors.TextPrimary)
                                 Text(
                                     "Salvar no aparelho, compartilhar ou restaurar",
                                     fontSize = 12.sp,
@@ -1606,67 +1731,221 @@ private fun SettingsSheet(
                                 modifier = Modifier.testTag("settings_autosort_switch")
                             )
                         }
-
-                        HorizontalDivider(color = AnoteColors.Divider, modifier = Modifier.padding(start = 16.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOrganizeFolders() }
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .testTag("settings_organize_folders_row"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AppleFolderIcon(modifier = Modifier.size(22.dp))
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Organizar pastas", fontSize = 17.sp, color = AnoteColors.TextPrimary)
-                                Text(
-                                    "Renomear, reordenar ou apagar pastas",
-                                    fontSize = 12.sp,
-                                    color = AnoteColors.TextSecondary
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = AnoteColors.TextTertiary
-                            )
-                        }
-
-                        HorizontalDivider(color = AnoteColors.Divider, modifier = Modifier.padding(start = 16.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenTrash() }
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .testTag("settings_trash_row"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.DeleteOutline,
-                                contentDescription = null,
-                                tint = AnoteColors.TextSecondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text("Apagadas", fontSize = 17.sp, color = AnoteColors.TextPrimary, modifier = Modifier.weight(1f))
-                            Text(
-                                text = trashCount.toString(),
-                                fontSize = 16.sp,
-                                color = AnoteColors.TextSecondary
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = AnoteColors.TextTertiary
-                            )
-                        }
                     }
                 }
             }
+        }
+    }
+}
+
+private data class ScrollbarMetrics(
+    val thumbHeightPx: Float,
+    val thumbTopPx: Float,
+    val maxScrollPx: Float,
+    val usableTrackPx: Float
+)
+
+private fun computeScrollbarMetrics(
+    listState: LazyListState,
+    trackHeightPx: Float,
+    itemSizes: MutableMap<Int, Int>,
+    minThumbPx: Float
+): ScrollbarMetrics? {
+    val layoutInfo = listState.layoutInfo
+    val totalItems = layoutInfo.totalItemsCount
+    val visibleItems = layoutInfo.visibleItemsInfo
+    if (totalItems <= 0 || visibleItems.isEmpty() || trackHeightPx <= 0f) return null
+
+    var visibleSum = 0
+    for (i in visibleItems.indices) {
+        val item = visibleItems[i]
+        itemSizes[item.index] = item.size
+        visibleSum += item.size
+    }
+    val avgSize = (visibleSum.toFloat() / visibleItems.size.toFloat()).coerceAtLeast(1f)
+    val spacing = layoutInfo.mainAxisItemSpacing.toFloat()
+
+    var totalContentHeight = layoutInfo.beforeContentPadding.toFloat() + layoutInfo.afterContentPadding.toFloat()
+    for (idx in 0 until totalItems) {
+        totalContentHeight += (itemSizes[idx]?.toFloat() ?: avgSize)
+    }
+    if (totalItems > 1 && spacing > 0f) {
+        totalContentHeight += spacing * (totalItems - 1)
+    }
+
+    val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset)
+        .toFloat()
+        .coerceAtLeast(1f)
+    val maxScrollPx = (totalContentHeight - viewportHeight).coerceAtLeast(1f)
+
+    val firstVisible = visibleItems.first()
+    var scrolledBeforeFirst = layoutInfo.beforeContentPadding.toFloat()
+    for (idx in 0 until firstVisible.index) {
+        scrolledBeforeFirst += (itemSizes[idx]?.toFloat() ?: avgSize) + spacing
+    }
+    val currentScrollPx = (scrolledBeforeFirst - firstVisible.offset + layoutInfo.viewportStartOffset)
+        .coerceIn(0f, maxScrollPx)
+
+    val rawThumbFraction = (viewportHeight / totalContentHeight).coerceIn(0.14f, 0.85f)
+    val thumbHeightPx = (trackHeightPx * rawThumbFraction)
+        .coerceIn(minThumbPx.coerceAtMost(trackHeightPx), trackHeightPx)
+    val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+    val progress = when {
+        !listState.canScrollBackward -> 0f
+        !listState.canScrollForward -> 1f
+        else -> (currentScrollPx / maxScrollPx).coerceIn(0f, 1f)
+    }
+    val thumbTopPx = usableTrackPx * progress
+
+    return ScrollbarMetrics(
+        thumbHeightPx = thumbHeightPx,
+        thumbTopPx = thumbTopPx,
+        maxScrollPx = maxScrollPx,
+        usableTrackPx = usableTrackPx
+    )
+}
+
+@Composable
+private fun FoldersVerticalScrollbar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier
+) {
+    val canScroll by remember(listState) {
+        derivedStateOf { listState.canScrollForward || listState.canScrollBackward }
+    }
+    if (!canScroll) return
+
+    val scope = rememberCoroutineScope()
+    val itemSizes = remember(listState) { HashMap<Int, Int>() }
+    var isDragging by remember { mutableStateOf(false) }
+    val isActivelyScrolling by remember(listState) {
+        derivedStateOf { listState.isScrollInProgress }
+    }
+    val isEngaged = isDragging || isActivelyScrolling
+
+    val thumbWidthDpState = animateFloatAsState(
+        targetValue = when {
+            isDragging -> 7f
+            isActivelyScrolling -> 5.5f
+            else -> 4f
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "scrollbarThumbWidth"
+    )
+    val thumbColorState = animateColorAsState(
+        targetValue = when {
+            isDragging -> AnoteColors.AmberDark.copy(alpha = 0.88f)
+            isEngaged -> AnoteColors.TextSecondary.copy(alpha = 0.65f)
+            else -> AnoteColors.TextSecondary.copy(alpha = 0.36f)
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "scrollbarThumbColor"
+    )
+
+    val density = LocalDensity.current
+    val minThumbPx = remember(density) { with(density) { 28.dp.toPx() } }
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(24.dp)
+            .padding(vertical = 8.dp)
+            .testTag("folders_scrollbar")
+            .pointerInput(listState, minThumbPx) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    isDragging = true
+                    var totalMoved = 0f
+                    val dragChannel = Channel<Float>(Channel.UNLIMITED)
+                    val scrollJob = scope.launch {
+                        listState.scroll(MutatePriority.UserInput) {
+                            for (first in dragChannel) {
+                                var batch = first
+                                while (true) {
+                                    val next = dragChannel.tryReceive().getOrNull() ?: break
+                                    batch += next
+                                }
+                                if (batch != 0f) {
+                                    scrollBy(batch)
+                                }
+                            }
+                        }
+                    }
+
+                    try {
+                        val completed = drag(down.id) { change ->
+                            val dy = change.positionChange().y
+                            if (dy != 0f) {
+                                change.consume()
+                                totalMoved += abs(dy)
+                                val metrics = computeScrollbarMetrics(
+                                    listState = listState,
+                                    trackHeightPx = size.height.toFloat(),
+                                    itemSizes = itemSizes,
+                                    minThumbPx = minThumbPx
+                                )
+                                if (metrics != null) {
+                                    val scrollDelta = (dy / metrics.usableTrackPx) * metrics.maxScrollPx
+                                    dragChannel.trySend(scrollDelta)
+                                }
+                            }
+                        }
+                        dragChannel.close()
+                        if (completed && totalMoved < touchSlop) {
+                            val metrics = computeScrollbarMetrics(
+                                listState = listState,
+                                trackHeightPx = size.height.toFloat(),
+                                itemSizes = itemSizes,
+                                minThumbPx = minThumbPx
+                            )
+                            if (metrics != null) {
+                                val tapY = down.position.y
+                                val isOutsideThumb = tapY < metrics.thumbTopPx ||
+                                    tapY > metrics.thumbTopPx + metrics.thumbHeightPx
+                                if (isOutsideThumb) {
+                                    val targetTop = (tapY - metrics.thumbHeightPx / 2f)
+                                        .coerceIn(0f, metrics.usableTrackPx)
+                                    val delta = ((targetTop - metrics.thumbTopPx) / metrics.usableTrackPx) *
+                                        metrics.maxScrollPx
+                                    scope.launch {
+                                        scrollJob.join()
+                                        listState.animateScrollBy(delta)
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        dragChannel.close()
+                        isDragging = false
+                    }
+                }
+            }
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("folders_scrollbar_thumb")
+        ) {
+            val metrics = computeScrollbarMetrics(
+                listState = listState,
+                trackHeightPx = size.height,
+                itemSizes = itemSizes,
+                minThumbPx = minThumbPx
+            ) ?: return@Canvas
+
+            val widthPx = thumbWidthDpState.value.dp.toPx()
+            val rightInsetPx = 4.dp.toPx()
+            val leftPx = (size.width - widthPx - rightInsetPx).coerceAtLeast(0f)
+            val cornerPx = widthPx / 2f
+
+            drawRoundRect(
+                color = thumbColorState.value,
+                topLeft = Offset(leftPx, metrics.thumbTopPx),
+                size = Size(widthPx, metrics.thumbHeightPx),
+                cornerRadius = CornerRadius(cornerPx, cornerPx)
+            )
         }
     }
 }
@@ -1678,30 +1957,41 @@ private fun Modifier.folderCardRowChrome(
     backgroundColor: Color
 ): Modifier {
     val radius = 12.dp
-    val shape = RoundedCornerShape(
-        topStart = if (isFirst) radius else 0.dp,
-        topEnd = if (isFirst) radius else 0.dp,
-        bottomStart = if (isLast) radius else 0.dp,
-        bottomEnd = if (isLast) radius else 0.dp
-    )
-    return this
-        .clip(shape)
+    val baseModifier = if (isFirst || isLast) {
+        this.clip(
+            RoundedCornerShape(
+                topStart = if (isFirst) radius else 0.dp,
+                topEnd = if (isFirst) radius else 0.dp,
+                bottomStart = if (isLast) radius else 0.dp,
+                bottomEnd = if (isLast) radius else 0.dp
+            )
+        )
+    } else {
+        this
+    }
+    return baseModifier
         .background(backgroundColor)
-        .drawBehind {
+        .drawWithCache {
             val strokePx = 1.dp.toPx()
             val half = strokePx / 2f
             val r = radius.toPx()
             val w = size.width
             val h = size.height
+            val stroke = Stroke(width = strokePx)
             when {
                 isFirst && isLast -> {
-                    drawRoundRect(
-                        color = borderColor,
-                        topLeft = Offset(half, half),
-                        size = Size(w - strokePx, h - strokePx),
-                        cornerRadius = CornerRadius(r, r),
-                        style = Stroke(width = strokePx)
-                    )
+                    val topLeft = Offset(half, half)
+                    val rectSize = Size(w - strokePx, h - strokePx)
+                    val corner = CornerRadius(r, r)
+                    onDrawBehind {
+                        drawRoundRect(
+                            color = borderColor,
+                            topLeft = topLeft,
+                            size = rectSize,
+                            cornerRadius = corner,
+                            style = stroke
+                        )
+                    }
                 }
                 isFirst -> {
                     val path = Path().apply {
@@ -1712,7 +2002,9 @@ private fun Modifier.folderCardRowChrome(
                         arcTo(Rect(w - 2 * r - half, half, w - half, half + 2 * r), 270f, 90f, false)
                         lineTo(w - half, h)
                     }
-                    drawPath(path, color = borderColor, style = Stroke(width = strokePx))
+                    onDrawBehind {
+                        drawPath(path, color = borderColor, style = stroke)
+                    }
                 }
                 isLast -> {
                     val path = Path().apply {
@@ -1723,11 +2015,19 @@ private fun Modifier.folderCardRowChrome(
                         arcTo(Rect(w - 2 * r - half, h - 2 * r - half, w - half, h - half), 90f, -90f, false)
                         lineTo(w - half, 0f)
                     }
-                    drawPath(path, color = borderColor, style = Stroke(width = strokePx))
+                    onDrawBehind {
+                        drawPath(path, color = borderColor, style = stroke)
+                    }
                 }
                 else -> {
-                    drawLine(borderColor, Offset(half, 0f), Offset(half, h), strokeWidth = strokePx)
-                    drawLine(borderColor, Offset(w - half, 0f), Offset(w - half, h), strokeWidth = strokePx)
+                    val leftStart = Offset(half, 0f)
+                    val leftEnd = Offset(half, h)
+                    val rightStart = Offset(w - half, 0f)
+                    val rightEnd = Offset(w - half, h)
+                    onDrawBehind {
+                        drawLine(borderColor, leftStart, leftEnd, strokeWidth = strokePx)
+                        drawLine(borderColor, rightStart, rightEnd, strokeWidth = strokePx)
+                    }
                 }
             }
         }

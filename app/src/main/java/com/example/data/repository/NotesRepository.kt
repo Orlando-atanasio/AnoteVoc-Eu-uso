@@ -53,6 +53,8 @@ class NotesRepository(
 
     val autoSortChecklistFlow: Flow<Boolean?> = prefs.autoSortChecklistFlow
     val userProfileFlow: Flow<UserProfile> = prefs.userProfileFlow
+    val notesGalleryViewFlow: Flow<Boolean> = prefs.notesGalleryViewFlow
+    val darkModeFlow: Flow<Boolean> = prefs.isDarkModeFlow
 
     suspend fun initializeIfNeeded() {
         val starterCustomFolders = listOf(
@@ -377,6 +379,14 @@ class NotesRepository(
 
     suspend fun saveUserProfile(profile: UserProfile) {
         prefs.saveUserProfile(profile)
+    }
+
+    suspend fun setNotesGalleryView(enabled: Boolean) {
+        prefs.setNotesGalleryView(enabled)
+    }
+
+    suspend fun setDarkMode(enabled: Boolean) {
+        prefs.setDarkMode(enabled)
     }
 
     suspend fun importBackup(

@@ -1,32 +1,82 @@
 package com.example.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 
 object AnoteColors {
-    val Amber = Color(0xFFE49F13)
-    val AmberDark = Color(0xFFD97706)
-    val AmberLight = Color(0xFFFEF3C7)
-    val BgGrouped = Color(0xFFF2F2F7)
-    val BgCard = Color(0xFFFFFFFF)
-    val BgSearch = Color(0xFFE3E3E8)
-    val BgToolbar = Color(0xFFF8F8F8)
-    val BgAccessory = Color(0xFFD4D7DE)
-    val TextPrimary = Color(0xFF000000)
-    val TextSecondary = Color(0xFF8E8E93)
-    val TextTertiary = Color(0xFFC7C7CC)
-    val Divider = Color(0xFFE5E5EA)
+    var isDark by mutableStateOf(false)
+        internal set
+
+    val Amber: Color
+        get() = if (isDark) Color(0xFFF5B82E) else Color(0xFFE49F13)
+
+    val AmberDark: Color
+        get() = if (isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
+
+    val AmberLight: Color
+        get() = if (isDark) Color(0xFF423212) else Color(0xFFFEF3C7)
+
+    val BgGrouped: Color
+        get() = if (isDark) Color(0xFF0E0E12) else Color(0xFFF2F2F7)
+
+    val BgCard: Color
+        get() = if (isDark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
+
+    val BgSearch: Color
+        get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE3E3E8)
+
+    val BgToolbar: Color
+        get() = if (isDark) Color(0xFF161618) else Color(0xFFF8F8F8)
+
+    val BgAccessory: Color
+        get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFFD4D7DE)
+
+    val TextPrimary: Color
+        get() = if (isDark) Color(0xFFF2F2F7) else Color(0xFF000000)
+
+    val TextSecondary: Color
+        get() = if (isDark) Color(0xFFA1A1AA) else Color(0xFF8E8E93)
+
+    val TextTertiary: Color
+        get() = if (isDark) Color(0xFF636366) else Color(0xFFC7C7CC)
+
+    val Divider: Color
+        get() = if (isDark) Color(0xFF2E2E32) else Color(0xFFE5E5EA)
+
+    val BgSelection: Color
+        get() = if (isDark) Color(0xFF2B2412) else Color(0xFFFFFBF0)
+
+    val BgFolderActiveCustom: Color
+        get() = if (isDark) Color(0xFF16261D) else Color(0xFFF3F8F5)
+
     val OrangePin = Color(0xFFFF9500)
-    val RedDelete = Color(0xFFFF3B30)
-    val BrandGreen = Color(0xFF1E3A2B)
-    val BrandTagline = Color(0xFF8A6248)
+
+    val RedDelete: Color
+        get() = if (isDark) Color(0xFFFF453A) else Color(0xFFFF3B30)
+
+    val BrandGreen: Color
+        get() = if (isDark) Color(0xFF4E9F6E) else Color(0xFF1E3A2B)
+
+    val BrandTagline: Color
+        get() = if (isDark) Color(0xFFC49A7E) else Color(0xFF8A6248)
+
     val FolderSystemGold = Color(0xFFFFD13B)
     val FolderSystemGoldBack = Color(0xFFE59D00)
     val FolderSystemGoldHighlight = Color(0xFFFFE57F)
@@ -35,20 +85,38 @@ object AnoteColors {
 }
 
 private val LightColorScheme = lightColorScheme(
-    primary = AnoteColors.AmberDark,
+    primary = Color(0xFFD97706),
     onPrimary = Color.White,
-    primaryContainer = AnoteColors.AmberLight,
-    onPrimaryContainer = AnoteColors.TextPrimary,
-    secondary = AnoteColors.Amber,
+    primaryContainer = Color(0xFFFEF3C7),
+    onPrimaryContainer = Color(0xFF000000),
+    secondary = Color(0xFFE49F13),
     onSecondary = Color.White,
-    background = AnoteColors.BgGrouped,
-    onBackground = AnoteColors.TextPrimary,
-    surface = AnoteColors.BgCard,
-    onSurface = AnoteColors.TextPrimary,
-    surfaceVariant = AnoteColors.BgGrouped,
-    onSurfaceVariant = AnoteColors.TextSecondary,
-    outline = AnoteColors.Divider,
-    error = AnoteColors.RedDelete,
+    background = Color(0xFFF2F2F7),
+    onBackground = Color(0xFF000000),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF000000),
+    surfaceVariant = Color(0xFFF2F2F7),
+    onSurfaceVariant = Color(0xFF8E8E93),
+    outline = Color(0xFFE5E5EA),
+    error = Color(0xFFFF3B30),
+    onError = Color.White
+)
+
+private val DarkColorScheme = darkColorScheme(
+    primary = Color(0xFFF59E0B),
+    onPrimary = Color.Black,
+    primaryContainer = Color(0xFF423212),
+    onPrimaryContainer = Color(0xFFF2F2F7),
+    secondary = Color(0xFFF5B82E),
+    onSecondary = Color.Black,
+    background = Color(0xFF0E0E12),
+    onBackground = Color(0xFFF2F2F7),
+    surface = Color(0xFF1C1C1E),
+    onSurface = Color(0xFFF2F2F7),
+    surfaceVariant = Color(0xFF2C2C2E),
+    onSurfaceVariant = Color(0xFFA1A1AA),
+    outline = Color(0xFF2E2E32),
+    error = Color(0xFFFF453A),
     onError = Color.White
 )
 
@@ -110,10 +178,31 @@ private val AnoteTypography = Typography(
     )
 )
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
-fun AnoteVoceTheme(content: @Composable () -> Unit) {
+fun AnoteVoceTheme(
+    darkTheme: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    AnoteColors.isDark = darkTheme
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val activity = view.context.findActivity() ?: return@SideEffect
+            val window = activity.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
+
     MaterialTheme(
-        colorScheme = LightColorScheme,
+        colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
         typography = AnoteTypography,
         content = content
     )

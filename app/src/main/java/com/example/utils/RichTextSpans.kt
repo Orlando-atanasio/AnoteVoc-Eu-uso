@@ -222,11 +222,27 @@ object RichTextSpans {
         }.getOrNull()
     }
 
-    fun mixWithWhite(hex: String, amount: Float): Color? {
+    fun mixWithWhite(hex: String, amount: Float): Color? =
+        mixWithColor(hex, Color.White, amount)
+
+    fun mixWithColor(hex: String, target: Color, amount: Float): Color? {
         val base = parseHexColor(hex) ?: return null
-        val r = base.red + (1f - base.red) * amount
-        val g = base.green + (1f - base.green) * amount
-        val b = base.blue + (1f - base.blue) * amount
+        val r = base.red + (target.red - base.red) * amount
+        val g = base.green + (target.green - base.green) * amount
+        val b = base.blue + (target.blue - base.blue) * amount
         return Color(r, g, b, 1f)
+    }
+
+    fun mixForTheme(
+        hex: String,
+        isDark: Boolean,
+        lightWhiteAmount: Float = 0.72f,
+        darkBaseAmount: Float = 0.76f
+    ): Color? {
+        return if (isDark) {
+            mixWithColor(hex, Color(0xFF1C1C1E), darkBaseAmount)
+        } else {
+            mixWithWhite(hex, lightWhiteAmount)
+        }
     }
 }

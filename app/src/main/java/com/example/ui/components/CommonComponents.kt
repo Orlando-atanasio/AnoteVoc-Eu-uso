@@ -3,7 +3,6 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -120,74 +120,90 @@ fun AppleFolderIcon(
     color: Color = AnoteColors.Amber,
     filled: Boolean = false
 ) {
-    Canvas(modifier = modifier.size(24.dp)) {
-        val w = size.width
-        val h = size.height
-        if (filled) {
-            // Back tab + body (darker warm gold)
-            val backPath = Path().apply {
-                moveTo(w * 0.08f, h * 0.24f)
-                lineTo(w * 0.38f, h * 0.24f)
-                lineTo(w * 0.48f, h * 0.33f)
-                lineTo(w * 0.90f, h * 0.33f)
-                lineTo(w * 0.92f, h * 0.35f)
-                lineTo(w * 0.92f, h * 0.80f)
-                lineTo(w * 0.08f, h * 0.80f)
-                close()
+    Spacer(
+        modifier = modifier
+            .size(24.dp)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                if (filled) {
+                    val backPath = Path().apply {
+                        moveTo(w * 0.08f, h * 0.24f)
+                        lineTo(w * 0.38f, h * 0.24f)
+                        lineTo(w * 0.48f, h * 0.33f)
+                        lineTo(w * 0.90f, h * 0.33f)
+                        lineTo(w * 0.92f, h * 0.35f)
+                        lineTo(w * 0.92f, h * 0.80f)
+                        lineTo(w * 0.08f, h * 0.80f)
+                        close()
+                    }
+                    val frontTopLeft = Offset(w * 0.08f, h * 0.35f)
+                    val frontSize = Size(w * 0.84f, h * 0.47f)
+                    val frontRadius = CornerRadius(w * 0.10f, w * 0.10f)
+                    val highlightStart = Offset(w * 0.13f, h * 0.38f)
+                    val highlightEnd = Offset(w * 0.87f, h * 0.38f)
+                    val stroke = Stroke(width = w * 0.045f)
+                    onDrawBehind {
+                        drawPath(path = backPath, color = AnoteColors.FolderSystemGoldBack)
+                        drawRoundRect(
+                            color = AnoteColors.FolderSystemGold,
+                            topLeft = frontTopLeft,
+                            size = frontSize,
+                            cornerRadius = frontRadius
+                        )
+                        drawLine(
+                            color = AnoteColors.FolderSystemGoldHighlight,
+                            start = highlightStart,
+                            end = highlightEnd,
+                            strokeWidth = w * 0.045f
+                        )
+                        drawRoundRect(
+                            color = AnoteColors.FolderSystemGoldBack,
+                            topLeft = frontTopLeft,
+                            size = frontSize,
+                            cornerRadius = frontRadius,
+                            style = stroke
+                        )
+                    }
+                } else {
+                    val fillPath = Path().apply {
+                        moveTo(w * 0.08f, h * 0.25f)
+                        lineTo(w * 0.36f, h * 0.25f)
+                        lineTo(w * 0.45f, h * 0.34f)
+                        lineTo(w * 0.92f, h * 0.34f)
+                        lineTo(w * 0.92f, h * 0.82f)
+                        lineTo(w * 0.08f, h * 0.82f)
+                        close()
+                    }
+                    val tabStrokePath = Path().apply {
+                        moveTo(w * 0.08f, h * 0.36f)
+                        lineTo(w * 0.08f, h * 0.24f)
+                        lineTo(w * 0.36f, h * 0.24f)
+                        lineTo(w * 0.45f, h * 0.34f)
+                    }
+                    val fillColor = color.copy(alpha = 0.14f)
+                    val bodyTopLeft = Offset(w * 0.08f, h * 0.34f)
+                    val bodySize = Size(w * 0.84f, h * 0.48f)
+                    val bodyRadius = CornerRadius(w * 0.10f, w * 0.10f)
+                    val stroke = Stroke(width = w * 0.08f)
+                    onDrawBehind {
+                        drawPath(path = fillPath, color = fillColor)
+                        drawRoundRect(
+                            color = color,
+                            topLeft = bodyTopLeft,
+                            size = bodySize,
+                            cornerRadius = bodyRadius,
+                            style = stroke
+                        )
+                        drawPath(
+                            path = tabStrokePath,
+                            color = color,
+                            style = stroke
+                        )
+                    }
+                }
             }
-            drawPath(path = backPath, color = AnoteColors.FolderSystemGoldBack)
-            // Front body (bright Windows-style golden yellow)
-            drawRoundRect(
-                color = AnoteColors.FolderSystemGold,
-                topLeft = Offset(w * 0.08f, h * 0.35f),
-                size = Size(w * 0.84f, h * 0.47f),
-                cornerRadius = CornerRadius(w * 0.10f, w * 0.10f)
-            )
-            // Subtle top highlight on front flap
-            drawLine(
-                color = AnoteColors.FolderSystemGoldHighlight,
-                start = Offset(w * 0.13f, h * 0.38f),
-                end = Offset(w * 0.87f, h * 0.38f),
-                strokeWidth = w * 0.045f
-            )
-            // Crisp outline around front body
-            drawRoundRect(
-                color = AnoteColors.FolderSystemGoldBack,
-                topLeft = Offset(w * 0.08f, h * 0.35f),
-                size = Size(w * 0.84f, h * 0.47f),
-                cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
-                style = Stroke(width = w * 0.045f)
-            )
-        } else {
-            val path = Path().apply {
-                moveTo(w * 0.08f, h * 0.25f)
-                lineTo(w * 0.36f, h * 0.25f)
-                lineTo(w * 0.45f, h * 0.34f)
-                lineTo(w * 0.92f, h * 0.34f)
-                lineTo(w * 0.92f, h * 0.82f)
-                lineTo(w * 0.08f, h * 0.82f)
-                close()
-            }
-            drawPath(path = path, color = color.copy(alpha = 0.14f))
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(w * 0.08f, h * 0.34f),
-                size = Size(w * 0.84f, h * 0.48f),
-                cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
-                style = Stroke(width = w * 0.08f)
-            )
-            drawPath(
-                path = Path().apply {
-                    moveTo(w * 0.08f, h * 0.36f)
-                    lineTo(w * 0.08f, h * 0.24f)
-                    lineTo(w * 0.36f, h * 0.24f)
-                    lineTo(w * 0.45f, h * 0.34f)
-                },
-                color = color,
-                style = Stroke(width = w * 0.08f)
-            )
-        }
-    }
+    )
 }
 
 @Composable
@@ -240,7 +256,7 @@ fun AppleConfirmDialog(
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color.White.copy(alpha = 0.97f),
+                color = AnoteColors.BgCard.copy(alpha = 0.97f),
                 shadowElevation = 16.dp,
                 modifier = Modifier.widthIn(max = 290.dp).fillMaxWidth()
             ) {
@@ -261,7 +277,7 @@ fun AppleConfirmDialog(
                             Text(
                                 text = message,
                                 fontSize = 13.sp,
-                                color = Color(0xFF3C3C43).copy(alpha = 0.85f),
+                                color = AnoteColors.TextSecondary,
                                 textAlign = TextAlign.Center,
                                 lineHeight = 18.sp
                             )
@@ -329,7 +345,7 @@ fun ApplePromptDialog(
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color.White.copy(alpha = 0.97f),
+                color = AnoteColors.BgCard.copy(alpha = 0.97f),
                 shadowElevation = 16.dp,
                 modifier = Modifier.widthIn(max = 310.dp).fillMaxWidth()
             ) {
@@ -442,7 +458,7 @@ fun PasscodePromptDialog(
         ) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color.White.copy(alpha = 0.98f),
+                color = AnoteColors.BgCard.copy(alpha = 0.98f),
                 shadowElevation = 20.dp,
                 modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth()
             ) {
@@ -608,7 +624,7 @@ fun SetPasswordSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.White)
+                    .background(AnoteColors.BgCard)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -668,7 +684,7 @@ fun SetPasswordSheet(
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    color = AnoteColors.BgCard,
                     modifier = Modifier.border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
                 ) {
                     Column {

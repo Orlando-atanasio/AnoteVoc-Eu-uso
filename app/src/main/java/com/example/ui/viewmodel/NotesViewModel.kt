@@ -85,6 +85,18 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         UserProfile()
     )
 
+    val isGalleryView: StateFlow<Boolean> = repository.notesGalleryViewFlow.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        false
+    )
+
+    val isDarkMode: StateFlow<Boolean> = repository.darkModeFlow.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        false
+    )
+
     private val _viewMode = MutableStateFlow(ViewMode.NOTES_LIST)
     val viewMode: StateFlow<ViewMode> = _viewMode.asStateFlow()
 
@@ -565,6 +577,20 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setGalleryView(enabled: Boolean) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.setNotesGalleryView(enabled)
+        }
+    }
+
+    fun setDarkMode(enabled: Boolean) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.setDarkMode(enabled)
+        }
+    }
+
     // Undo / Redo for Note Editor body
     private fun seedHistoryFor(note: Note) {
         historyNoteId = note.id
@@ -694,13 +720,35 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _pendingRestore.value = null
     }
 
+    private var cachedNotesForCounts: List<Note>? = null
+    private var cachedActiveCount: Int = 0
+    private var cachedTrashCount: Int = 0
+    private var cachedFolderCounts: Map<String, Int> = emptyMap()
+
     // Helpers for list grouping & counting
     fun getFolderNoteCount(folderId: String): Int {
         val all = notes.value
+        if (all !== cachedNotesForCounts) {
+            var active = 0
+            var trash = 0
+            val byFolder = HashMap<String, Int>()
+            for (note in all) {
+                if (note.deletedAt != null) {
+                    trash++
+                } else {
+                    active++
+                    byFolder[note.folderId] = (byFolder[note.folderId] ?: 0) + 1
+                }
+            }
+            cachedActiveCount = active
+            cachedTrashCount = trash
+            cachedFolderCounts = byFolder
+            cachedNotesForCounts = all
+        }
         return when (folderId) {
-            "all" -> all.count { it.deletedAt == null }
-            "trash" -> all.count { it.deletedAt != null }
-            else -> all.count { it.folderId == folderId && it.deletedAt == null }
+            "all" -> cachedActiveCount
+            "trash" -> cachedTrashCount
+            else -> cachedFolderCounts[folderId] ?: 0
         }
     }
 

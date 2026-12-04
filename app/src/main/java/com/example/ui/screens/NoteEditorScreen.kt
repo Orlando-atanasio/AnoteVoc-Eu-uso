@@ -232,6 +232,9 @@ fun NoteEditorScreen(
         else cameraPermLauncher.launch(Manifest.permission.CAMERA)
     }
 
+    val defaultTextColor = AnoteColors.TextPrimary
+    val isDarkTheme = AnoteColors.isDark
+
     // Rich body TextFieldValue synchronized with spans + selection
     var bodyFieldValue by remember(note.id) {
         mutableStateOf(
@@ -242,15 +245,16 @@ fun NoteEditorScreen(
                     isBold,
                     isItalic,
                     isUnderline,
-                    isStrikethrough
+                    isStrikethrough,
+                    defaultTextColor = defaultTextColor
                 ),
                 selection = TextRange(note.body.length)
             )
         )
     }
 
-    // Sync from external changes (undo/redo, whole-text color, note switch)
-    LaunchedEffect(note.id, editorRevision, note.body, note.bodySpans, isBold, isItalic, isUnderline, isStrikethrough) {
+    // Sync from external changes (undo/redo, whole-text color, note switch, theme change)
+    LaunchedEffect(note.id, editorRevision, note.body, note.bodySpans, isBold, isItalic, isUnderline, isStrikethrough, isDarkTheme) {
         val currentText = bodyFieldValue.text
         val nextAnnotated = RichTextSpans.toAnnotatedString(
             note.body,
@@ -258,7 +262,8 @@ fun NoteEditorScreen(
             isBold,
             isItalic,
             isUnderline,
-            isStrikethrough
+            isStrikethrough,
+            defaultTextColor = defaultTextColor
         )
         if (currentText != note.body || bodyFieldValue.annotatedString != nextAnnotated) {
             val safeSel = TextRange(
@@ -311,7 +316,7 @@ fun NoteEditorScreen(
         val nextPos = selStart + snippet.length
         bodyFieldValue = TextFieldValue(
             annotatedString = RichTextSpans.toAnnotatedString(
-                nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough
+                nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
             ),
             selection = TextRange(nextPos)
         )
@@ -328,7 +333,7 @@ fun NoteEditorScreen(
             val nextCursor = (caret + 2).coerceIn(0, nextText.length)
             bodyFieldValue = TextFieldValue(
                 annotatedString = RichTextSpans.toAnnotatedString(
-                    nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough
+                    nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
                 ),
                 selection = TextRange(nextCursor)
             )
@@ -343,7 +348,7 @@ fun NoteEditorScreen(
                 val nextCursor = (caret - remove).coerceAtLeast(lineStart)
                 bodyFieldValue = TextFieldValue(
                     annotatedString = RichTextSpans.toAnnotatedString(
-                        nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough
+                        nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
                     ),
                     selection = TextRange(nextCursor)
                 )
@@ -352,8 +357,8 @@ fun NoteEditorScreen(
         }
     }
 
-    val pageLightBg = remember(note.pageColor) {
-        note.pageColor?.let { RichTextSpans.mixWithWhite(it, 0.82f) } ?: Color.White
+    val pageLightBg = remember(note.pageColor, isDarkTheme) {
+        note.pageColor?.let { RichTextSpans.mixForTheme(it, isDarkTheme, 0.82f, 0.78f) } ?: AnoteColors.BgCard
     }
 
     val formattedDateLine = remember(note.updatedAt, note.timeFormatted) {
@@ -433,7 +438,7 @@ fun NoteEditorScreen(
                                 modifier = Modifier
                                     .height(30.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.White)
+                                    .background(AnoteColors.BgCard)
                                     .border(1.dp, AnoteColors.Amber.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
                                     .clickable { showFontSizeMenu = true }
                                     .padding(horizontal = 8.dp)
@@ -456,7 +461,7 @@ fun NoteEditorScreen(
                             DropdownMenu(
                                 expanded = showFontSizeMenu,
                                 onDismissRequest = { showFontSizeMenu = false },
-                                containerColor = Color.White
+                                containerColor = AnoteColors.BgCard
                             ) {
                                 FONT_SIZES.forEach { sz ->
                                     DropdownMenuItem(
@@ -556,7 +561,7 @@ fun NoteEditorScreen(
                             DropdownMenu(
                                 expanded = showActionMenu,
                                 onDismissRequest = { showActionMenu = false },
-                                containerColor = Color.White,
+                                containerColor = AnoteColors.BgCard,
                                 modifier = Modifier.width(240.dp)
                             ) {
                                 // Top 3 actions row: Escanear | Fixar | Bloquear
@@ -686,7 +691,7 @@ fun NoteEditorScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color.White)
+                                .background(AnoteColors.BgCard)
                                 .border(1.dp, AnoteColors.Divider, RoundedCornerShape(8.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
@@ -938,7 +943,7 @@ fun NoteEditorScreen(
                                 modifier = Modifier
                                     .size(22.dp)
                                     .clip(CircleShape)
-                                    .background(if (item.checked) AnoteColors.Amber else Color.White)
+                                    .background(if (item.checked) AnoteColors.Amber else AnoteColors.BgCard)
                                     .border(
                                         width = if (item.checked) 0.dp else 1.2.dp,
                                         color = if (item.checked) Color.Transparent else AnoteColors.TextTertiary,
@@ -1189,7 +1194,7 @@ fun NoteEditorScreen(
                             val nextSpans = RichTextSpans.reconcileEditedText(oldText, note.bodySpans, finalText)
                             bodyFieldValue = TextFieldValue(
                                 annotatedString = RichTextSpans.toAnnotatedString(
-                                    finalText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough
+                                    finalText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
                                 ),
                                 selection = TextRange(finalCursor)
                             )
@@ -1198,7 +1203,7 @@ fun NoteEditorScreen(
                             val nextSpans = RichTextSpans.reconcileEditedText(oldText, note.bodySpans, newText)
                             bodyFieldValue = TextFieldValue(
                                 annotatedString = RichTextSpans.toAnnotatedString(
-                                    newText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough
+                                    newText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
                                 ),
                                 selection = incoming.selection
                             )
@@ -1471,7 +1476,7 @@ fun NoteEditorScreen(
         Dialog(onDismissRequest = { showMoveModal = false }) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color.White,
+                color = AnoteColors.BgCard,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {

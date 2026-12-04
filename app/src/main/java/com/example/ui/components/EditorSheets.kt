@@ -97,7 +97,7 @@ fun TableEditorCard(
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = Color.White,
+        color = AnoteColors.BgCard,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
@@ -255,7 +255,7 @@ fun TextFormatSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color.White,
+        containerColor = AnoteColors.BgCard,
         dragHandle = null
     ) {
         Column(
@@ -457,7 +457,7 @@ fun TextColorSheet(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) Color.White else Color.Transparent)
+                            .background(if (active) AnoteColors.BgCard else Color.Transparent)
                             .clickable { onScopeChange(key) }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center
@@ -576,7 +576,7 @@ fun TextColorSheet(
                     .fillMaxWidth()
                     .height(44.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White)
+                    .background(AnoteColors.BgCard)
                     .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
                     .clickable(onClick = onClear),
                 contentAlignment = Alignment.Center

@@ -73,8 +73,9 @@ class MainActivity : ComponentActivity() {
         handleIncomingShareIntent(intent)
 
         setContent {
-            AnoteVoceTheme {
-                AnoteVoceRoot(viewModel = viewModel)
+            val isDarkMode by viewModel.isDarkMode.collectAsStateWithLifecycle()
+            AnoteVoceTheme(darkTheme = isDarkMode) {
+                AnoteVoceRoot(viewModel = viewModel, isDarkMode = isDarkMode)
             }
         }
     }
@@ -103,7 +104,10 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AnoteVoceRoot(viewModel: NotesViewModel) {
+fun AnoteVoceRoot(
+    viewModel: NotesViewModel,
+    isDarkMode: Boolean = false
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
     val folders by viewModel.folders.collectAsStateWithLifecycle()
@@ -117,7 +121,7 @@ fun AnoteVoceRoot(viewModel: NotesViewModel) {
     val selectedNoteIds by viewModel.selectedNoteIds.collectAsStateWithLifecycle()
     val hasUnlockedNotes by viewModel.hasUnlockedNotes.collectAsStateWithLifecycle()
     val autoSortChecklist by viewModel.autoSortChecklist.collectAsStateWithLifecycle()
-    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val isGalleryView by viewModel.isGalleryView.collectAsStateWithLifecycle()
     val pendingLockedNote by viewModel.pendingLockedNote.collectAsStateWithLifecycle()
     val unlockError by viewModel.unlockError.collectAsStateWithLifecycle()
     val shareQueue by viewModel.shareQueue.collectAsStateWithLifecycle()
@@ -186,7 +190,7 @@ fun AnoteVoceRoot(viewModel: NotesViewModel) {
                                 folders = folders,
                                 activeFolderId = currentFolderId,
                                 isDrawerOpen = drawerState.isOpen,
-                                profile = userProfile,
+                                isDarkMode = isDarkMode,
                                 trashCount = viewModel.getFolderNoteCount("trash"),
                                 autoSortChecklist = autoSortChecklist,
                                 pendingRestore = pendingRestore,
@@ -209,7 +213,7 @@ fun AnoteVoceRoot(viewModel: NotesViewModel) {
                                 onRenameFolder = { id, name -> viewModel.renameFolder(id, name) },
                                 onMoveFolder = { from, to -> viewModel.moveFolder(from, to) },
                                 onDeleteFolder = { id -> viewModel.deleteFolder(id) },
-                                onSaveProfile = { p -> viewModel.saveUserProfile(p) },
+                                onSetDarkMode = { enabled -> viewModel.setDarkMode(enabled) },
                                 onSetAutoSortChecklist = { enabled -> viewModel.setAutoSortChecklist(enabled) },
                                 onSaveBackup = { name, folder -> viewModel.saveBackupToDevice(name, folder) },
                                 onShareBackup = { name ->
@@ -239,6 +243,8 @@ fun AnoteVoceRoot(viewModel: NotesViewModel) {
                             selectedNoteIds = selectedNoteIds,
                             hasUnlockedNotes = hasUnlockedNotes,
                             isTrash = isTrash,
+                            isGalleryView = isGalleryView,
+                            onToggleViewMode = { viewModel.setGalleryView(!isGalleryView) },
                             onSearchChange = { viewModel.setSearchQuery(it) },
                             onSelectFolder = { fid -> viewModel.goToFolder(fid) },
                             onSetSelectionMode = { viewModel.setSelectionMode(it) },
@@ -376,7 +382,7 @@ private fun ShareTargetFolderSheet(
             )
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color.White,
+                color = AnoteColors.BgCard,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -402,7 +408,7 @@ private fun ShareTargetFolderSheet(
             }
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color.White,
+                color = AnoteColors.BgCard,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -427,7 +433,7 @@ private fun ShareTargetFolderSheet(
             Spacer(modifier = Modifier.height(10.dp))
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color.White,
+                color = AnoteColors.BgCard,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
