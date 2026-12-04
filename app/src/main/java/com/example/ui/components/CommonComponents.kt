@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,79 +72,121 @@ import com.example.ui.theme.AnoteColors
 @Composable
 fun AppWatermark(
     modifier: Modifier = Modifier,
-    size: Dp = 260.dp,
-    markOpacity: Float = 0.10f,
-    taglineOpacity: Float = 0.40f
+    size: Dp = 240.dp,
+    markOpacity: Float = 0.20f,
+    taglineOpacity: Float = 0.44f
 ) {
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
+        Image(
+            painter = painterResource(id = R.drawable.brand_logo),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(size)
+                .alpha(markOpacity)
+        )
         Column(
-            modifier = Modifier.alpha(markOpacity),
+            modifier = Modifier.offset(y = -(size * 0.16f)),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.brand_logo),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(size)
-            )
             Text(
                 text = "AnoteVocê",
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.16f).sp,
-                color = AnoteColors.BrandGreen
+                fontSize = (size.value * 0.165f).sp,
+                color = AnoteColors.BrandGreen,
+                modifier = Modifier.alpha(markOpacity)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "SUAS NOTAS",
+                fontFamily = FontFamily.Serif,
+                fontSize = (size.value * 0.056f).sp,
+                letterSpacing = 4.sp,
+                color = AnoteColors.BrandTagline,
+                modifier = Modifier.alpha(taglineOpacity)
             )
         }
-        Text(
-            text = "SUAS NOTAS",
-            fontFamily = FontFamily.Serif,
-            fontSize = (size.value * 0.055f).sp,
-            letterSpacing = 4.sp,
-            color = AnoteColors.BrandTagline,
-            modifier = Modifier.alpha(taglineOpacity)
-        )
     }
 }
 
 @Composable
 fun AppleFolderIcon(
     modifier: Modifier = Modifier,
-    color: Color = AnoteColors.Amber
+    color: Color = AnoteColors.Amber,
+    filled: Boolean = false
 ) {
     Canvas(modifier = modifier.size(24.dp)) {
         val w = size.width
         val h = size.height
-        val path = Path().apply {
-            moveTo(w * 0.08f, h * 0.25f)
-            lineTo(w * 0.36f, h * 0.25f)
-            lineTo(w * 0.45f, h * 0.34f)
-            lineTo(w * 0.92f, h * 0.34f)
-            lineTo(w * 0.92f, h * 0.82f)
-            lineTo(w * 0.08f, h * 0.82f)
-            close()
-        }
-        drawPath(path = path, color = color.copy(alpha = 0.22f))
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.08f, h * 0.34f),
-            size = Size(w * 0.84f, h * 0.48f),
-            cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
-            style = Stroke(width = w * 0.08f)
-        )
-        drawPath(
-            path = Path().apply {
-                moveTo(w * 0.08f, h * 0.36f)
-                lineTo(w * 0.08f, h * 0.24f)
-                lineTo(w * 0.36f, h * 0.24f)
+        if (filled) {
+            // Back tab + body (darker warm gold)
+            val backPath = Path().apply {
+                moveTo(w * 0.08f, h * 0.24f)
+                lineTo(w * 0.38f, h * 0.24f)
+                lineTo(w * 0.48f, h * 0.33f)
+                lineTo(w * 0.90f, h * 0.33f)
+                lineTo(w * 0.92f, h * 0.35f)
+                lineTo(w * 0.92f, h * 0.80f)
+                lineTo(w * 0.08f, h * 0.80f)
+                close()
+            }
+            drawPath(path = backPath, color = AnoteColors.FolderSystemGoldBack)
+            // Front body (bright Windows-style golden yellow)
+            drawRoundRect(
+                color = AnoteColors.FolderSystemGold,
+                topLeft = Offset(w * 0.08f, h * 0.35f),
+                size = Size(w * 0.84f, h * 0.47f),
+                cornerRadius = CornerRadius(w * 0.10f, w * 0.10f)
+            )
+            // Subtle top highlight on front flap
+            drawLine(
+                color = AnoteColors.FolderSystemGoldHighlight,
+                start = Offset(w * 0.13f, h * 0.38f),
+                end = Offset(w * 0.87f, h * 0.38f),
+                strokeWidth = w * 0.045f
+            )
+            // Crisp outline around front body
+            drawRoundRect(
+                color = AnoteColors.FolderSystemGoldBack,
+                topLeft = Offset(w * 0.08f, h * 0.35f),
+                size = Size(w * 0.84f, h * 0.47f),
+                cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+                style = Stroke(width = w * 0.045f)
+            )
+        } else {
+            val path = Path().apply {
+                moveTo(w * 0.08f, h * 0.25f)
+                lineTo(w * 0.36f, h * 0.25f)
                 lineTo(w * 0.45f, h * 0.34f)
-            },
-            color = color,
-            style = Stroke(width = w * 0.08f)
-        )
+                lineTo(w * 0.92f, h * 0.34f)
+                lineTo(w * 0.92f, h * 0.82f)
+                lineTo(w * 0.08f, h * 0.82f)
+                close()
+            }
+            drawPath(path = path, color = color.copy(alpha = 0.14f))
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(w * 0.08f, h * 0.34f),
+                size = Size(w * 0.84f, h * 0.48f),
+                cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+                style = Stroke(width = w * 0.08f)
+            )
+            drawPath(
+                path = Path().apply {
+                    moveTo(w * 0.08f, h * 0.36f)
+                    lineTo(w * 0.08f, h * 0.24f)
+                    lineTo(w * 0.36f, h * 0.24f)
+                    lineTo(w * 0.45f, h * 0.34f)
+                },
+                color = color,
+                style = Stroke(width = w * 0.08f)
+            )
+        }
     }
 }
 

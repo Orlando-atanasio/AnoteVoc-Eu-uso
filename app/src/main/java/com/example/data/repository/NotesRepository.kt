@@ -55,6 +55,35 @@ class NotesRepository(
     val userProfileFlow: Flow<UserProfile> = prefs.userProfileFlow
 
     suspend fun initializeIfNeeded() {
+        val starterCustomFolders = listOf(
+            "folder-login-app" to "Login app",
+            "folder-casa-reforma" to "Casa e reforma",
+            "folder-servicos-prestados" to "Serviços prestados",
+            "folder-investimentos" to "Investimentos",
+            "folder-orcamento" to "Orçamento",
+            "folder-emails" to "E-mails",
+            "folder-prompt" to "Prompt",
+            "folder-empresas-desqualificadas" to "Empresas desqualificadas",
+            "folder-banco-corretora" to "Banco e corretora",
+            "folder-automoveis" to "Automóveis",
+            "folder-dicas-macetes" to "Dicas e macetes",
+            "folder-usucapiao" to "Usucapião",
+            "folder-licitacoes" to "Licitações",
+            "folder-estudos-geral" to "Estudos em geral",
+            "folder-telefonia-internet" to "Telefonia/internet",
+            "folder-tabela-precos" to "Tabela/preços praticados",
+            "folder-medicos-remedios" to "Médicos/remédios",
+            "folder-filhos" to "Filhos",
+            "folder-criacao-app" to "Criação de app",
+            "folder-normas-padroes" to "Normas e padrões",
+            "folder-comparativo-smartphones" to "Comparativo de smartphones",
+            "folder-filmes" to "Filmes",
+            "folder-supermercados" to "Supermercados",
+            "folder-nomes-peixes" to "Nomes de peixes",
+            "folder-ferramentas" to "Ferramentas",
+            "folder-sites" to "Sites"
+        )
+
         if (!prefs.isSeeded()) {
             val now = Instant.now()
             val timeStr = LocalDateTime.ofInstant(now, ZoneId.systemDefault()).format(TIME_FMT)
@@ -71,7 +100,14 @@ class NotesRepository(
                     isSystemRoot = false,
                     sortOrder = 1
                 )
-            )
+            ) + starterCustomFolders.mapIndexed { idx, (id, name) ->
+                FolderEntity(
+                    id = id,
+                    name = name,
+                    isSystemRoot = false,
+                    sortOrder = 2 + idx
+                )
+            }
             val welcomeNote = Note(
                 id = "note-boas-vindas",
                 folderId = "notas",
@@ -86,12 +122,48 @@ class NotesRepository(
             folderDao.insertAll(initialFolders)
             noteDao.upsert(welcomeNote.toEntity())
             prefs.markSeeded()
+            prefs.markStarterFoldersV2()
+            prefs.markStarterFoldersV3()
         } else {
-            // Ensure system root name & purge trash older than 30 days
+            // Ensure system root name, add/update starter folders once if missing, & purge expired trash
             val folders = folderDao.getAllOnce()
             val allFolder = folders.firstOrNull { it.id == "all" }
             if (allFolder != null && allFolder.name != "Todas no Meu Phone") {
                 folderDao.upsert(allFolder.copy(name = "Todas no Meu Phone"))
+            }
+            if (!prefs.hasStarterFoldersV3()) {
+                val renameLegacyIds = mapOf(
+                    "folder-login-app" to "Login app",
+                    "folder-casa-reforma" to "Casa e reforma",
+                    "folder-servicos-prestados" to "Serviços prestados"
+                )
+                for ((id, newName) in renameLegacyIds) {
+                    val existing = folders.firstOrNull { it.id == id }
+                    if (existing != null && existing.name != newName) {
+                        folderDao.upsert(existing.copy(name = newName))
+                    }
+                }
+
+                val existingNames = folders.map { it.name.trim().lowercase() }.toSet()
+                val existingIds = folders.map { it.id }.toSet()
+                var nextOrder = (folders.maxOfOrNull { it.sortOrder } ?: 1) + 1
+                val toInsert = starterCustomFolders.mapNotNull { (id, name) ->
+                    if (existingIds.contains(id) || existingNames.contains(name.lowercase())) {
+                        null
+                    } else {
+                        FolderEntity(
+                            id = id,
+                            name = name,
+                            isSystemRoot = false,
+                            sortOrder = nextOrder++
+                        )
+                    }
+                }
+                if (toInsert.isNotEmpty()) {
+                    folderDao.insertAll(toInsert)
+                }
+                prefs.markStarterFoldersV2()
+                prefs.markStarterFoldersV3()
             }
             purgeExpiredTrash()
         }
@@ -131,15 +203,19 @@ class NotesRepository(
         folderDao.upsert(existing.copy(name = trimmed))
     }
 
-    suspend fun reorderFolders(orderedMovableIds: List<String>) {
+    suspend fun reorderFolders(orderedCustomIds: List<String>) {
         val all = folderDao.getAllOnce()
-        val roots = all.filter { it.isSystemRoot }.sortedBy { it.sortOrder }
+        val fixed = all.filter { it.isSystemRoot || it.id == "notas" }.sortedBy { it.sortOrder }
         val byId = all.associateBy { it.id }
         val updated = mutableListOf<FolderEntity>()
         var order = 0
-        roots.forEach { updated.add(it.copy(sortOrder = order++)) }
-        orderedMovableIds.forEach { id ->
-            byId[id]?.let { if (!it.isSystemRoot) updated.add(it.copy(sortOrder = order++)) }
+        fixed.forEach { updated.add(it.copy(sortOrder = order++)) }
+        orderedCustomIds.forEach { id ->
+            byId[id]?.let {
+                if (!it.isSystemRoot && it.id != "notas") {
+                    updated.add(it.copy(sortOrder = order++))
+                }
+            }
         }
         folderDao.insertAll(updated)
     }

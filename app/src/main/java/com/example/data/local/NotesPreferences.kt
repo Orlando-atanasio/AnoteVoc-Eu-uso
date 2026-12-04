@@ -21,6 +21,8 @@ class NotesPreferences(private val context: Context) {
 
     companion object {
         private val KEY_SEEDED = booleanPreferencesKey("seeded_v1")
+        private val KEY_STARTER_FOLDERS_V2 = booleanPreferencesKey("starter_folders_v2")
+        private val KEY_STARTER_FOLDERS_V3 = booleanPreferencesKey("starter_folders_v3")
         private val KEY_AUTO_SORT_SET = booleanPreferencesKey("auto_sort_set")
         private val KEY_AUTO_SORT_VAL = booleanPreferencesKey("auto_sort_val")
         private val KEY_PROFILE_JSON = stringPreferencesKey("user_profile_v1")
@@ -62,6 +64,20 @@ class NotesPreferences(private val context: Context) {
 
     suspend fun markSeeded() {
         context.anoteDataStore.edit { it[KEY_SEEDED] = true }
+    }
+
+    suspend fun hasStarterFoldersV2(): Boolean =
+        context.anoteDataStore.data.first()[KEY_STARTER_FOLDERS_V2] == true
+
+    suspend fun markStarterFoldersV2() {
+        context.anoteDataStore.edit { it[KEY_STARTER_FOLDERS_V2] = true }
+    }
+
+    suspend fun hasStarterFoldersV3(): Boolean =
+        context.anoteDataStore.data.first()[KEY_STARTER_FOLDERS_V3] == true
+
+    suspend fun markStarterFoldersV3() {
+        context.anoteDataStore.edit { it[KEY_STARTER_FOLDERS_V3] = true }
     }
 
     suspend fun setAutoSortChecklist(enabled: Boolean) {

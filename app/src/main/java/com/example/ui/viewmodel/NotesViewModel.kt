@@ -22,6 +22,7 @@ import com.example.utils.BackupManager
 import com.example.utils.BackupParseResult
 import com.example.utils.LockUtils
 import com.example.utils.ParsedBackup
+import com.example.utils.SmartSearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,7 +41,6 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
 enum class ViewMode {
-    FOLDERS,
     NOTES_LIST,
     NOTE_EDITOR
 }
@@ -85,7 +85,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         UserProfile()
     )
 
-    private val _viewMode = MutableStateFlow(ViewMode.FOLDERS)
+    private val _viewMode = MutableStateFlow(ViewMode.NOTES_LIST)
     val viewMode: StateFlow<ViewMode> = _viewMode.asStateFlow()
 
     private val _currentFolderId = MutableStateFlow("all")
@@ -231,14 +231,6 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _viewMode.value = ViewMode.NOTES_LIST
     }
 
-    fun goToFolders() {
-        registerUserActivity()
-        _searchQuery.value = ""
-        exitSelectionMode()
-        _currentFolderId.value = "all"
-        _viewMode.value = ViewMode.FOLDERS
-    }
-
     fun openNote(note: Note) {
         registerUserActivity()
         if (note.isLockedClosed) {
@@ -339,13 +331,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun moveFolder(fromMovableIndex: Int, toMovableIndex: Int) {
+    fun moveFolder(fromCustomIndex: Int, toCustomIndex: Int) {
         registerUserActivity()
-        val currentMovable = folders.value.filter { !it.isSystemRoot }
-        if (fromMovableIndex !in currentMovable.indices || toMovableIndex !in currentMovable.indices) return
-        val mutable = currentMovable.toMutableList()
-        val item = mutable.removeAt(fromMovableIndex)
-        mutable.add(toMovableIndex, item)
+        val currentCustom = folders.value.filter { !it.isSystemRoot && it.id != "notas" }
+        if (fromCustomIndex !in currentCustom.indices || toCustomIndex !in currentCustom.indices) return
+        val mutable = currentCustom.toMutableList()
+        val item = mutable.removeAt(fromCustomIndex)
+        mutable.add(toCustomIndex, item)
         viewModelScope.launch {
             repository.reorderFolders(mutable.map { it.id })
         }
@@ -365,7 +357,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     // Note CRUD
     fun createNewNote(folderId: String? = null) {
         registerUserActivity()
-        val targetFolder = folderId ?: if (_currentFolderId.value == "all" || _currentFolderId.value == "trash") "notas" else _currentFolderId.value
+        val requested = folderId ?: _currentFolderId.value
+        val targetFolder = if (requested == "all" || requested == "trash") "notas" else requested
         viewModelScope.launch {
             val created = repository.createNote(targetFolder)
             seedHistoryFor(created)
@@ -711,27 +704,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun getMatchingFolders(query: String): List<Folder> {
+        return SmartSearch.searchFolders(folders.value, query)
+    }
+
     fun getFilteredNotes(folderId: String, query: String): List<Note> {
-        val all = notes.value
-        if (folderId == "trash") {
-            return all.filter { it.deletedAt != null }
-                .sortedByDescending { it.deletedAt ?: "" }
-        }
-        var result = all.filter { it.deletedAt == null }
-        if (folderId != "all") {
-            result = result.filter { it.folderId == folderId }
-        }
-        val trimmed = query.trim().lowercase()
-        if (trimmed.isNotEmpty()) {
-            result = result.filter { n ->
-                !n.isLockedClosed && (
-                    n.title.lowercase().contains(trimmed) ||
-                        n.body.lowercase().contains(trimmed) ||
-                        n.checklist?.any { it.text.lowercase().contains(trimmed) } == true
-                    )
-            }
-        }
-        return result.sortedByDescending { it.updatedAt }
+        return SmartSearch.searchNotes(notes.value, folders.value, folderId, query)
     }
 
     companion object {

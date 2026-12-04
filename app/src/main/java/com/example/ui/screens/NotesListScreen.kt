@@ -30,7 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
@@ -65,10 +66,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -93,16 +97,18 @@ fun NotesListScreen(
     currentFolder: Folder,
     notes: List<Note>,
     folders: List<Folder>,
+    matchingFolders: List<Folder> = emptyList(),
     searchQuery: String,
     isSelectionMode: Boolean,
     selectedNoteIds: Set<String>,
     hasUnlockedNotes: Boolean,
     isTrash: Boolean,
     onSearchChange: (String) -> Unit,
+    onSelectFolder: (String) -> Unit = {},
     onSetSelectionMode: (Boolean) -> Unit,
     onToggleSelectNote: (String) -> Unit,
     onSelectAll: (List<String>) -> Unit,
-    onBackToFolders: () -> Unit,
+    onOpenSidebar: () -> Unit,
     onOpenNote: (Note) -> Unit,
     onNewNote: () -> Unit,
     onTogglePin: (String) -> Unit,
@@ -162,19 +168,21 @@ fun NotesListScreen(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onBackToFolders)
-                            .padding(horizontal = 4.dp, vertical = 8.dp)
-                            .testTag("back_to_folders_button")
+                            .clickable(onClick = onOpenSidebar)
+                            .padding(horizontal = 6.dp, vertical = 8.dp)
+                            .testTag("open_sidebar_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                            contentDescription = "Voltar para pastas",
+                            imageVector = Icons.Filled.Menu,
+                            contentDescription = stringResource(com.example.R.string.open_sidebar),
                             tint = AnoteColors.AmberDark,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(24.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Pastas",
                             fontSize = 17.sp,
+                            fontWeight = FontWeight.Medium,
                             color = AnoteColors.AmberDark
                         )
                     }
@@ -401,8 +409,8 @@ fun NotesListScreen(
             AppWatermark(
                 modifier = Modifier.align(Alignment.Center),
                 size = 240.dp,
-                markOpacity = 0.10f,
-                taglineOpacity = 0.40f
+                markOpacity = 0.24f,
+                taglineOpacity = 0.46f
             )
 
             if (!isGalleryView) {
@@ -416,6 +424,68 @@ fun NotesListScreen(
                             searchQuery = searchQuery,
                             onSearchChange = onSearchChange
                         )
+                    }
+
+                    if (searchQuery.isNotBlank() && matchingFolders.isNotEmpty() && !isTrash) {
+                        item {
+                            Text(
+                                text = "Pastas",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AnoteColors.TextSecondary,
+                                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
+                            ) {
+                                Column {
+                                    matchingFolders.forEachIndexed { idx, folder ->
+                                        val isSys = folder.id == "all" || folder.id == "notas"
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onSelectFolder(folder.id) }
+                                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                                .testTag("search_folder_row_${folder.id}"),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            AppleFolderIcon(
+                                                modifier = Modifier.size(22.dp),
+                                                color = AnoteColors.BrandGreen,
+                                                filled = isSys
+                                            )
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(
+                                                text = folder.name,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = AnoteColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = AnoteColors.TextTertiary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        if (idx < matchingFolders.lastIndex) {
+                                            HorizontalDivider(
+                                                color = AnoteColors.Divider,
+                                                modifier = Modifier.padding(horizontal = 16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
                     }
 
                     if (pinnedNotes.isNotEmpty()) {
@@ -468,7 +538,7 @@ fun NotesListScreen(
                                 Spacer(modifier = Modifier.height(14.dp))
                             }
                         }
-                    } else if (pinnedNotes.isEmpty()) {
+                    } else if (pinnedNotes.isEmpty() && matchingFolders.isEmpty()) {
                         item {
                             Text(
                                 text = emptyMessage,
@@ -498,7 +568,70 @@ fun NotesListScreen(
                         )
                     }
 
-                    if (notes.isEmpty()) {
+                    if (searchQuery.isNotBlank() && matchingFolders.isNotEmpty() && !isTrash) {
+                        item(span = { GridItemSpan(2) }) {
+                            Column {
+                                Text(
+                                    text = "Pastas",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AnoteColors.TextSecondary,
+                                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
+                                ) {
+                                    Column {
+                                        matchingFolders.forEachIndexed { idx, folder ->
+                                            val isSys = folder.id == "all" || folder.id == "notas"
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { onSelectFolder(folder.id) }
+                                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                AppleFolderIcon(
+                                                    modifier = Modifier.size(22.dp),
+                                                    color = AnoteColors.BrandGreen,
+                                                    filled = isSys
+                                                )
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Text(
+                                                    text = folder.name,
+                                                    fontSize = 16.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = AnoteColors.TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                    contentDescription = null,
+                                                    tint = AnoteColors.TextTertiary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            if (idx < matchingFolders.lastIndex) {
+                                                HorizontalDivider(
+                                                    color = AnoteColors.Divider,
+                                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                        }
+                    }
+
+                    if (notes.isEmpty() && matchingFolders.isEmpty()) {
                         item(span = { GridItemSpan(2) }) {
                             Text(
                                 text = emptyMessage,
@@ -510,7 +643,7 @@ fun NotesListScreen(
                                     .padding(vertical = 40.dp)
                             )
                         }
-                    } else {
+                    } else if (notes.isNotEmpty()) {
                         items(notes, key = { it.id }) { note ->
                             GalleryNoteCard(
                                 note = note,
@@ -619,64 +752,76 @@ private fun NotesHeaderAndSearch(
     searchQuery: String,
     onSearchChange: (String) -> Unit
 ) {
+    val searchFocusRequester = remember { FocusRequester() }
     Column {
         Text(
             text = folderName,
-            fontSize = 34.sp,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
             fontWeight = FontWeight.Bold,
             color = AnoteColors.TextPrimary,
             modifier = Modifier.padding(bottom = 10.dp)
         )
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(AnoteColors.BgSearch)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .height(48.dp)
+                .clickable { searchFocusRequester.requestFocus() },
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Filled.Search,
-                contentDescription = null,
-                tint = AnoteColors.TextSecondary,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Box(modifier = Modifier.weight(1f)) {
-                if (searchQuery.isEmpty()) {
-                    Text("Buscar", fontSize = 16.sp, color = AnoteColors.TextSecondary)
-                }
-                BasicTextField(
-                    value = searchQuery,
-                    onValueChange = onSearchChange,
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = 16.sp, color = AnoteColors.TextPrimary),
-                    cursorBrush = SolidColor(AnoteColors.AmberDark),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("notes_search_input")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AnoteColors.BgSearch)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "Buscar pastas ou notas",
+                    tint = AnoteColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
                 )
-            }
-            if (searchQuery.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(AnoteColors.TextSecondary)
-                        .clickable { onSearchChange("") },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Limpar busca",
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp)
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text("Buscar pastas e notas", fontSize = 16.sp, color = AnoteColors.TextSecondary)
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 16.sp, color = AnoteColors.TextPrimary),
+                        cursorBrush = SolidColor(AnoteColors.AmberDark),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
+                            .testTag("notes_search_input")
                     )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(AnoteColors.TextSecondary)
+                            .clickable { onSearchChange("") }
+                            .testTag("notes_search_clear_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Limpar busca",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
     }
 }
 
@@ -695,7 +840,7 @@ private fun NoteGroupCard(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = Color.White,
+        color = Color.White.copy(alpha = 0.80f),
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
@@ -798,9 +943,9 @@ private fun SwipeableNoteRow(
         }
     }
 
-    Box(modifier = Modifier.fillMaxWidth().background(Color.White)) {
-        // Revealed orange pin action behind
-        if (!isSelectionMode) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // Revealed orange pin action behind only while actively swiping
+        if (!isSelectionMode && animatedOffset > 0.5f) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -821,7 +966,7 @@ private fun SwipeableNoteRow(
             modifier = Modifier
                 .offset { IntOffset(animatedOffset.roundToInt(), 0) }
                 .fillMaxWidth()
-                .background(Color.White)
+                .background(if (animatedOffset > 0.5f) Color.White else Color.Transparent)
                 .pointerInput(isSelectionMode, note.id) {
                     if (!isSelectionMode) {
                         detectHorizontalDragGestures(
@@ -942,7 +1087,7 @@ private fun GalleryNoteCard(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color.White,
+        color = Color.White.copy(alpha = 0.80f),
         modifier = Modifier
             .fillMaxWidth()
             .height(132.dp)

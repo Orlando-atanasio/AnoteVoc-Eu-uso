@@ -27,6 +27,11 @@ object AnoteColors {
     val RedDelete = Color(0xFFFF3B30)
     val BrandGreen = Color(0xFF1E3A2B)
     val BrandTagline = Color(0xFF8A6248)
+    val FolderSystemGold = Color(0xFFFFD13B)
+    val FolderSystemGoldBack = Color(0xFFE59D00)
+    val FolderSystemGoldHighlight = Color(0xFFFFE57F)
+    val FolderSystemCardBg = Color(0xFFFFFDF5)
+    val FolderSystemCardBorder = Color(0xFFEAD9A4)
 }
 
 private val LightColorScheme = lightColorScheme(

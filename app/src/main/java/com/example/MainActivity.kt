@@ -9,10 +9,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,16 +23,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,6 +62,7 @@ import com.example.ui.theme.AnoteVoceTheme
 import com.example.ui.viewmodel.NotesViewModel
 import com.example.ui.viewmodel.ViewMode
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: NotesViewModel by viewModels()
@@ -117,6 +127,9 @@ fun AnoteVoceRoot(viewModel: NotesViewModel) {
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
     val editorRevision by viewModel.editorRevision.collectAsStateWithLifecycle()
 
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
     // Auto-clear toast after 2.6 seconds
     LaunchedEffect(toastMessage) {
         if (!toastMessage.isNullOrBlank()) {
@@ -130,80 +143,132 @@ fun AnoteVoceRoot(viewModel: NotesViewModel) {
     BackHandler(
         enabled = pendingShare != null ||
             pendingLockedNote != null ||
-            viewMode != ViewMode.FOLDERS
+            viewMode == ViewMode.NOTE_EDITOR ||
+            isSelectionMode ||
+            drawerState.isOpen ||
+            currentFolderId != "all"
     ) {
         when {
             pendingShare != null -> viewModel.discardPendingShare()
             pendingLockedNote != null -> viewModel.dismissUnlockPrompt()
             viewMode == ViewMode.NOTE_EDITOR -> viewModel.backFromEditor()
-            viewMode == ViewMode.NOTES_LIST -> {
-                if (isSelectionMode) viewModel.exitSelectionMode()
-                else viewModel.goToFolders()
-            }
+            isSelectionMode -> viewModel.exitSelectionMode()
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            currentFolderId != "all" -> viewModel.goToFolder("all")
         }
     }
 
     val isTrash = currentFolderId == "trash"
     val filteredNotes = viewModel.getFilteredNotes(currentFolderId, searchQuery)
+    val matchingFolders = if (searchQuery.isNotBlank() && !isTrash) {
+        viewModel.getMatchingFolders(searchQuery)
+    } else {
+        emptyList()
+    }
     val movableFolders = folders.filter { it.id != "all" && it.id != "trash" && !it.isSmart }
 
     Box(modifier = Modifier.fillMaxSize().background(AnoteColors.BgGrouped)) {
         when (viewMode) {
-            ViewMode.FOLDERS -> {
-                FoldersScreen(
-                    folders = folders,
-                    profile = userProfile,
-                    trashCount = viewModel.getFolderNoteCount("trash"),
-                    pendingRestore = pendingRestore,
-                    getFolderNoteCount = { fid -> viewModel.getFolderNoteCount(fid) },
-                    onSelectFolder = { fid -> viewModel.goToFolder(fid) },
-                    onNewNote = { viewModel.createNewNote() },
-                    onCreateFolder = { name -> viewModel.createFolder(name) },
-                    onRenameFolder = { id, name -> viewModel.renameFolder(id, name) },
-                    onMoveFolder = { from, to -> viewModel.moveFolder(from, to) },
-                    onDeleteFolder = { id -> viewModel.deleteFolder(id) },
-                    onSaveProfile = { p -> viewModel.saveUserProfile(p) },
-                    onSaveBackup = { name, folder -> viewModel.saveBackupToDevice(name, folder) },
-                    onShareBackup = { name ->
-                        viewModel.createShareBackupIntent(name) { intent ->
-                            if (intent != null) {
-                                context.startActivity(intent)
-                            } else {
-                                viewModel.showToast("Não foi possível compartilhar o backup.")
-                            }
-                        }
-                    },
-                    onPickRestoreFile = { uri -> viewModel.parseBackupUri(uri) },
-                    onConfirmRestore = { viewModel.confirmRestoreBackup() },
-                    onCancelRestore = { viewModel.cancelRestoreBackup() }
-                )
-            }
-
             ViewMode.NOTES_LIST -> {
-                NotesListScreen(
-                    currentFolder = currentFolder,
-                    notes = filteredNotes,
-                    folders = folders,
-                    searchQuery = searchQuery,
-                    isSelectionMode = isSelectionMode,
-                    selectedNoteIds = selectedNoteIds,
-                    hasUnlockedNotes = hasUnlockedNotes,
-                    isTrash = isTrash,
-                    onSearchChange = { viewModel.setSearchQuery(it) },
-                    onSetSelectionMode = { viewModel.setSelectionMode(it) },
-                    onToggleSelectNote = { viewModel.toggleSelectNote(it) },
-                    onSelectAll = { visibleIds -> viewModel.toggleSelectAll(visibleIds) },
-                    onBackToFolders = { viewModel.goToFolders() },
-                    onOpenNote = { note -> viewModel.openNote(note) },
-                    onNewNote = { viewModel.createNewNote(currentFolderId) },
-                    onTogglePin = { id -> viewModel.togglePin(id) },
-                    onDeleteSelected = { visibleIds -> viewModel.deleteSelectedNotes(visibleIds) },
-                    onMoveSelected = { target, visibleIds -> viewModel.moveSelectedNotes(target, visibleIds) },
-                    onLockAll = { viewModel.lockAllNotes() },
-                    onRestoreNote = { id -> viewModel.restoreNote(id) },
-                    onPurgeNote = { id -> viewModel.purgeNote(id) },
-                    onPurgeTrash = { viewModel.purgeTrash() }
-                )
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    gesturesEnabled = !isSelectionMode && drawerState.targetValue == DrawerValue.Closed,
+                    scrimColor = Color.Black.copy(alpha = 0.28f),
+                    drawerContent = {
+                        ModalDrawerSheet(
+                            drawerContainerColor = AnoteColors.BgGrouped,
+                            windowInsets = WindowInsets(0, 0, 0, 0),
+                            modifier = Modifier
+                                .fillMaxWidth(0.90f)
+                                .widthIn(max = 380.dp)
+                        ) {
+                            FoldersScreen(
+                                folders = folders,
+                                activeFolderId = currentFolderId,
+                                isDrawerOpen = drawerState.isOpen,
+                                profile = userProfile,
+                                trashCount = viewModel.getFolderNoteCount("trash"),
+                                autoSortChecklist = autoSortChecklist,
+                                pendingRestore = pendingRestore,
+                                getFolderNoteCount = { fid -> viewModel.getFolderNoteCount(fid) },
+                                getSearchResults = { q -> viewModel.getFilteredNotes("all", q) },
+                                getFolderSearchResults = { q -> viewModel.getMatchingFolders(q) },
+                                onSelectFolder = { fid ->
+                                    viewModel.goToFolder(fid)
+                                    scope.launch { drawerState.close() }
+                                },
+                                onOpenNote = { note ->
+                                    scope.launch { drawerState.close() }
+                                    viewModel.openNote(note)
+                                },
+                                onNewNote = {
+                                    scope.launch { drawerState.close() }
+                                    viewModel.createNewNote(currentFolderId)
+                                },
+                                onCreateFolder = { name -> viewModel.createFolder(name) },
+                                onRenameFolder = { id, name -> viewModel.renameFolder(id, name) },
+                                onMoveFolder = { from, to -> viewModel.moveFolder(from, to) },
+                                onDeleteFolder = { id -> viewModel.deleteFolder(id) },
+                                onSaveProfile = { p -> viewModel.saveUserProfile(p) },
+                                onSetAutoSortChecklist = { enabled -> viewModel.setAutoSortChecklist(enabled) },
+                                onSaveBackup = { name, folder -> viewModel.saveBackupToDevice(name, folder) },
+                                onShareBackup = { name ->
+                                    viewModel.createShareBackupIntent(name) { intent ->
+                                        if (intent != null) {
+                                            context.startActivity(intent)
+                                        } else {
+                                            viewModel.showToast("Não foi possível compartilhar o backup.")
+                                        }
+                                    }
+                                },
+                                onPickRestoreFile = { uri -> viewModel.parseBackupUri(uri) },
+                                onConfirmRestore = { viewModel.confirmRestoreBackup() },
+                                onCancelRestore = { viewModel.cancelRestoreBackup() }
+                            )
+                        }
+                    }
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        NotesListScreen(
+                            currentFolder = currentFolder,
+                            notes = filteredNotes,
+                            folders = folders,
+                            matchingFolders = matchingFolders,
+                            searchQuery = searchQuery,
+                            isSelectionMode = isSelectionMode,
+                            selectedNoteIds = selectedNoteIds,
+                            hasUnlockedNotes = hasUnlockedNotes,
+                            isTrash = isTrash,
+                            onSearchChange = { viewModel.setSearchQuery(it) },
+                            onSelectFolder = { fid -> viewModel.goToFolder(fid) },
+                            onSetSelectionMode = { viewModel.setSelectionMode(it) },
+                            onToggleSelectNote = { viewModel.toggleSelectNote(it) },
+                            onSelectAll = { visibleIds -> viewModel.toggleSelectAll(visibleIds) },
+                            onOpenSidebar = { scope.launch { drawerState.open() } },
+                            onOpenNote = { note -> viewModel.openNote(note) },
+                            onNewNote = { viewModel.createNewNote(currentFolderId) },
+                            onTogglePin = { id -> viewModel.togglePin(id) },
+                            onDeleteSelected = { visibleIds -> viewModel.deleteSelectedNotes(visibleIds) },
+                            onMoveSelected = { target, visibleIds -> viewModel.moveSelectedNotes(target, visibleIds) },
+                            onLockAll = { viewModel.lockAllNotes() },
+                            onRestoreNote = { id -> viewModel.restoreNote(id) },
+                            onPurgeNote = { id -> viewModel.purgeNote(id) },
+                            onPurgeTrash = { viewModel.purgeTrash() }
+                        )
+
+                        if (drawerState.isOpen) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { scope.launch { drawerState.close() } }
+                                    )
+                            )
+                        }
+                    }
+                }
             }
 
             ViewMode.NOTE_EDITOR -> {
