@@ -1151,6 +1151,7 @@ fun NoteEditorScreen(
                     .then(
                         if (showLines) {
                             Modifier.drawBehind {
+                                if (size.width <= 0f || size.height <= 0f) return@drawBehind
                                 val step = lineSpacingPx
                                 if (step > 0f) {
                                     var y = step

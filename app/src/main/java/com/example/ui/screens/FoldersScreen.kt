@@ -201,8 +201,13 @@ fun FoldersScreen(
         }
     }
 
-    val systemFolders = remember(folders) { folders.filter { it.id == "all" || it.id == "notas" } }
-    val customFolders = remember(folders) { folders.filter { !it.isSystemRoot && it.id != "notas" } }
+    val systemFolders = remember(folders) {
+        folders.filter { it.id == "all" || it.id == "notas" }.distinctBy { it.id }
+    }
+    val customFolders = remember(folders) {
+        folders.filter { !it.isSystemRoot && it.id != "all" && it.id != "notas" && it.id != "trash" }
+            .distinctBy { it.id }
+    }
     val folderCount = customFolders.size
 
     val displayedCustomFolders = remember(customFolders, dragOrderedCustomFolders, pendingOrderedIds) {
@@ -616,7 +621,7 @@ fun FoldersScreen(
             }
 
             val allCardFolders = remember(systemFolders, displayedCustomFolders) {
-                systemFolders + displayedCustomFolders
+                (systemFolders + displayedCustomFolders).distinctBy { it.id }
             }
 
             Box(
@@ -1928,12 +1933,14 @@ private fun FoldersVerticalScrollbar(
                 .fillMaxSize()
                 .testTag("folders_scrollbar_thumb")
         ) {
+            if (size.width <= 0f || size.height <= 0f) return@Canvas
             val metrics = computeScrollbarMetrics(
                 listState = listState,
                 trackHeightPx = size.height,
                 itemSizes = itemSizes,
                 minThumbPx = minThumbPx
             ) ?: return@Canvas
+            if (metrics.thumbHeightPx <= 0f) return@Canvas
 
             val widthPx = thumbWidthDpState.value.dp.toPx()
             val rightInsetPx = 4.dp.toPx()
@@ -1973,15 +1980,19 @@ private fun Modifier.folderCardRowChrome(
         .background(backgroundColor)
         .drawWithCache {
             val strokePx = 1.dp.toPx()
-            val half = strokePx / 2f
-            val r = radius.toPx()
             val w = size.width
             val h = size.height
+            if (w <= strokePx || h <= strokePx) {
+                return@drawWithCache onDrawBehind {}
+            }
+            val half = strokePx / 2f
+            val maxR = ((minOf(w, h) - strokePx) / 2f).coerceAtLeast(0f)
+            val r = radius.toPx().coerceIn(0f, maxR)
             val stroke = Stroke(width = strokePx)
             when {
                 isFirst && isLast -> {
                     val topLeft = Offset(half, half)
-                    val rectSize = Size(w - strokePx, h - strokePx)
+                    val rectSize = Size((w - strokePx).coerceAtLeast(0f), (h - strokePx).coerceAtLeast(0f))
                     val corner = CornerRadius(r, r)
                     onDrawBehind {
                         drawRoundRect(
@@ -1996,10 +2007,14 @@ private fun Modifier.folderCardRowChrome(
                 isFirst -> {
                     val path = Path().apply {
                         moveTo(half, h)
-                        lineTo(half, r)
-                        arcTo(Rect(half, half, half + 2 * r, half + 2 * r), 180f, 90f, false)
+                        lineTo(half, half + r)
+                        if (r > 0f) {
+                            arcTo(Rect(half, half, half + 2 * r, half + 2 * r), 180f, 90f, false)
+                        }
                         lineTo(w - r - half, half)
-                        arcTo(Rect(w - 2 * r - half, half, w - half, half + 2 * r), 270f, 90f, false)
+                        if (r > 0f) {
+                            arcTo(Rect(w - 2 * r - half, half, w - half, half + 2 * r), 270f, 90f, false)
+                        }
                         lineTo(w - half, h)
                     }
                     onDrawBehind {
@@ -2009,10 +2024,14 @@ private fun Modifier.folderCardRowChrome(
                 isLast -> {
                     val path = Path().apply {
                         moveTo(half, 0f)
-                        lineTo(half, h - r)
-                        arcTo(Rect(half, h - 2 * r - half, half + 2 * r, h - half), 180f, -90f, false)
+                        lineTo(half, h - r - half)
+                        if (r > 0f) {
+                            arcTo(Rect(half, h - 2 * r - half, half + 2 * r, h - half), 180f, -90f, false)
+                        }
                         lineTo(w - r - half, h - half)
-                        arcTo(Rect(w - 2 * r - half, h - 2 * r - half, w - half, h - half), 90f, -90f, false)
+                        if (r > 0f) {
+                            arcTo(Rect(w - 2 * r - half, h - 2 * r - half, w - half, h - half), 90f, -90f, false)
+                        }
                         lineTo(w - half, 0f)
                     }
                     onDrawBehind {

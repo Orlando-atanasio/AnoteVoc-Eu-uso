@@ -63,19 +63,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     val folders: StateFlow<List<Folder>> = repository.foldersFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         emptyList()
     )
 
     val notes: StateFlow<List<Note>> = repository.notesFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         emptyList()
     )
 
     val autoSortChecklist: StateFlow<Boolean?> = repository.autoSortChecklistFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         null
     )
 
@@ -105,6 +105,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _currentNoteId = MutableStateFlow<String?>(null)
     val currentNoteId: StateFlow<String?> = _currentNoteId.asStateFlow()
+
+    private val _activeFallbackNote = MutableStateFlow<Note?>(null)
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -149,9 +151,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private var autoLockJob: Job? = null
     private var lastShareKey: String? = null
 
-    val currentNote: StateFlow<Note?> = combine(notes, _currentNoteId) { list, id ->
-        list.firstOrNull { it.id == id }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val currentNote: StateFlow<Note?> = combine(notes, _currentNoteId, _activeFallbackNote) { list, id, fallback ->
+        if (id == null) null else list.firstOrNull { it.id == id } ?: fallback?.takeIf { it.id == id }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val currentFolder: StateFlow<Folder> = combine(folders, _currentFolderId) { list, fid ->
         if (fid == "trash") {
@@ -161,13 +163,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         Folder(id = "all", name = "Todas no Meu Phone", isSystemRoot = true)
     )
 
     val hasUnlockedNotes: StateFlow<Boolean> = combine(notes, MutableStateFlow(Unit)) { list, _ ->
         list.any { it.isLocked && it.isUnlockedTemp }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
         viewModelScope.launch {
@@ -224,6 +226,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val created = repository.createNote(folderId, draft.title, draft.body)
             seedHistoryFor(created)
+            _activeFallbackNote.value = created
             _currentFolderId.value = folderId
             _currentNoteId.value = created.id
             _viewMode.value = ViewMode.NOTE_EDITOR
@@ -237,6 +240,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     // Navigation
     fun goToFolder(folderId: String) {
         registerUserActivity()
+        _activeFallbackNote.value = null
+        _currentNoteId.value = null
         _currentFolderId.value = folderId
         _searchQuery.value = ""
         exitSelectionMode()
@@ -250,6 +255,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             _pendingLockedNote.value = note
         } else {
             seedHistoryFor(note)
+            _activeFallbackNote.value = note
             _currentNoteId.value = note.id
             _viewMode.value = ViewMode.NOTE_EDITOR
         }
@@ -268,7 +274,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (ok) {
                 repository.unlockNoteTemp(target.id)
-                seedHistoryFor(target)
+                val unlocked = target.copy(isUnlockedTemp = true)
+                seedHistoryFor(unlocked)
+                _activeFallbackNote.value = unlocked
                 _currentNoteId.value = target.id
                 _viewMode.value = ViewMode.NOTE_EDITOR
                 _pendingLockedNote.value = null
@@ -283,13 +291,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun backFromEditor() {
         registerUserActivity()
         val note = currentNote.value
+        _activeFallbackNote.value = null
+        _currentNoteId.value = null
+        _viewMode.value = ViewMode.NOTES_LIST
         if (note != null && note.isEmpty() && !note.isLocked) {
             viewModelScope.launch {
                 repository.purgeNote(note.id)
-                _currentNoteId.value = null
-                _viewMode.value = ViewMode.NOTES_LIST
             }
-        } else {
+        }
+    }
+
+    fun recoverFromMissingNote() {
+        if (_viewMode.value == ViewMode.NOTE_EDITOR && currentNote.value == null) {
+            _activeFallbackNote.value = null
             _currentNoteId.value = null
             _viewMode.value = ViewMode.NOTES_LIST
         }
@@ -366,6 +380,15 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun findActiveNote(noteId: String): Note? =
+        notes.value.firstOrNull { it.id == noteId } ?: _activeFallbackNote.value?.takeIf { it.id == noteId }
+
+    private fun updateFallbackIfMatching(updated: Note) {
+        if (_activeFallbackNote.value?.id == updated.id) {
+            _activeFallbackNote.value = updated
+        }
+    }
+
     // Note CRUD
     fun createNewNote(folderId: String? = null) {
         registerUserActivity()
@@ -374,6 +397,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val created = repository.createNote(targetFolder)
             seedHistoryFor(created)
+            _activeFallbackNote.value = created
             _currentNoteId.value = created.id
             _viewMode.value = ViewMode.NOTE_EDITOR
         }
@@ -381,10 +405,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateNoteTitle(noteId: String, title: String) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
         if (note.title == title) return
+        val updated = note.copy(title = title)
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(title = title))
+            repository.updateNote(updated)
         }
     }
 
@@ -395,84 +421,98 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         historyKind: String = "typing"
     ) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
         recordHistory(noteId, body, spans, historyKind)
+        val updated = note.copy(body = body, bodySpans = spans)
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(body = body, bodySpans = spans))
+            repository.updateNote(updated)
         }
     }
 
     fun updateNoteFormat(noteId: String, format: NoteFormat) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        val updated = note.copy(format = format)
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(format = format))
+            repository.updateNote(updated)
         }
     }
 
     fun updateNotePageBackground(noteId: String, pageBackground: String?) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        val updated = note.copy(pageBackground = pageBackground)
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(pageBackground = pageBackground))
+            repository.updateNote(updated)
         }
     }
 
     fun updateNotePageColor(noteId: String, pageColor: String?) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        val updated = note.copy(pageColor = pageColor)
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(pageColor = pageColor))
+            repository.updateNote(updated)
         }
     }
 
     fun updateNoteChecklist(noteId: String, checklist: List<ChecklistItem>?) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        val updated = note.copy(checklist = checklist?.takeIf { it.isNotEmpty() })
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(checklist = checklist?.takeIf { it.isNotEmpty() }))
+            repository.updateNote(updated)
         }
     }
 
     fun updateNoteTable(noteId: String, table: TableData?) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        val updated = note.copy(table = table)
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(table = table))
+            repository.updateNote(updated)
         }
     }
 
     fun attachScanToNote(noteId: String, scanPath: String?) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        val updated = note.copy(
+            hasScan = !scanPath.isNullOrBlank(),
+            scanDataUrl = scanPath
+        )
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(
-                note.copy(
-                    hasScan = !scanPath.isNullOrBlank(),
-                    scanDataUrl = scanPath
-                )
-            )
+            repository.updateNote(updated)
         }
     }
 
     fun moveSingleNote(noteId: String, targetFolderId: String) {
         registerUserActivity()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        _activeFallbackNote.value = null
+        _currentNoteId.value = null
+        _viewMode.value = ViewMode.NOTES_LIST
         viewModelScope.launch {
             repository.updateNote(note.copy(folderId = targetFolderId), bumpTimestamp = false)
-            _currentNoteId.value = null
-            _viewMode.value = ViewMode.NOTES_LIST
         }
     }
 
     fun softDeleteNote(noteId: String) {
         registerUserActivity()
+        if (_currentNoteId.value == noteId) {
+            _activeFallbackNote.value = null
+            _currentNoteId.value = null
+            _viewMode.value = ViewMode.NOTES_LIST
+        }
         viewModelScope.launch {
             repository.softDeleteNote(noteId)
-            if (_currentNoteId.value == noteId) {
-                _currentNoteId.value = null
-                _viewMode.value = ViewMode.NOTES_LIST
-            }
         }
     }
 
@@ -556,6 +596,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         repository.lockAllNotes()
         val active = currentNote.value
         if (active != null && active.isLocked) {
+            _activeFallbackNote.value = null
             _currentNoteId.value = null
             if (_viewMode.value == ViewMode.NOTE_EDITOR) {
                 _viewMode.value = ViewMode.NOTES_LIST
@@ -633,9 +674,11 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val snap = bodyHistory[bodyCursor]
         lastPushTimeMs = 0L
         refreshHistoryBounds()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        val updated = note.copy(body = snap.body, bodySpans = snap.bodySpans)
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(body = snap.body, bodySpans = snap.bodySpans))
+            repository.updateNote(updated)
             _editorRevision.value += 1
         }
     }
@@ -647,9 +690,11 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val snap = bodyHistory[bodyCursor]
         lastPushTimeMs = 0L
         refreshHistoryBounds()
-        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        val note = findActiveNote(noteId) ?: return
+        val updated = note.copy(body = snap.body, bodySpans = snap.bodySpans)
+        updateFallbackIfMatching(updated)
         viewModelScope.launch {
-            repository.updateNote(note.copy(body = snap.body, bodySpans = snap.bodySpans))
+            repository.updateNote(updated)
             _editorRevision.value += 1
         }
     }

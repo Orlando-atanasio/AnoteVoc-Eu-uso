@@ -189,7 +189,9 @@ fun AnoteVoceTheme(
     darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    AnoteColors.isDark = darkTheme
+    if (AnoteColors.isDark != darkTheme) {
+        AnoteColors.isDark = darkTheme
+    }
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -317,6 +318,16 @@ fun AnoteVoceRoot(
                         onRedo = { viewModel.redoBody(activeNote.id) },
                         onShowToast = { msg -> viewModel.showToast(msg) }
                     )
+                } else {
+                    LaunchedEffect(viewMode) {
+                        viewModel.recoverFromMissingNote()
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = AnoteColors.AmberDark)
+                    }
                 }
             }
         }

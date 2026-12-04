@@ -146,11 +146,12 @@ fun NotesListScreen(
         onSearchChange("")
     }
 
-    val pinnedNotes = remember(notes, isTrash) {
-        if (isTrash) emptyList() else notes.filter { it.isPinned }
+    val uniqueNotes = remember(notes) { notes.distinctBy { it.id } }
+    val pinnedNotes = remember(uniqueNotes, isTrash) {
+        if (isTrash) emptyList() else uniqueNotes.filter { it.isPinned }
     }
-    val unpinnedNotes = remember(notes, isTrash) {
-        if (isTrash) notes else notes.filter { !it.isPinned }
+    val unpinnedNotes = remember(uniqueNotes, isTrash) {
+        if (isTrash) uniqueNotes else uniqueNotes.filter { !it.isPinned }
     }
     val groupedNotes = remember(unpinnedNotes, isTrash) {
         if (isTrash) {
@@ -161,7 +162,7 @@ fun NotesListScreen(
             GROUP_ORDER.mapNotNull { key -> map[key]?.let { key to it } }
         }
     }
-    val visibleIds = remember(notes) { notes.map { it.id } }
+    val visibleIds = remember(uniqueNotes) { uniqueNotes.map { it.id } }
 
     fun folderNameOf(folderId: String): String =
         folders.firstOrNull { it.id == folderId }?.name ?: "Notas"
@@ -314,18 +315,20 @@ fun NotesListScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(60.dp)
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     if (!isSelectionMode) {
-                        Spacer(modifier = Modifier.width(36.dp))
+                        Spacer(modifier = Modifier.width(48.dp))
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = "${notes.size} ${if (notes.size == 1) "Nota" else "Notas"}",
-                                fontSize = 12.sp,
-                                color = AnoteColors.TextSecondary
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AnoteColors.TextSecondary,
+                                modifier = Modifier.testTag("notes_count_label")
                             )
                             if (hasUnlockedNotes && !isTrash) {
                                 Row(
@@ -337,7 +340,7 @@ fun NotesListScreen(
                                 ) {
                                     Text(
                                         text = "Bloquear Agora",
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = AnoteColors.AmberDark
                                     )
@@ -346,7 +349,7 @@ fun NotesListScreen(
                                         imageVector = Icons.Filled.Lock,
                                         contentDescription = null,
                                         tint = AnoteColors.AmberDark,
-                                        modifier = Modifier.size(12.dp)
+                                        modifier = Modifier.size(13.dp)
                                     )
                                 }
                             } else if (isTrash && notes.isNotEmpty()) {
@@ -359,7 +362,7 @@ fun NotesListScreen(
                                 ) {
                                     Text(
                                         text = "Esvaziar Apagadas",
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = AnoteColors.RedDelete
                                     )
@@ -368,7 +371,7 @@ fun NotesListScreen(
                                         imageVector = Icons.Filled.DeleteOutline,
                                         contentDescription = null,
                                         tint = AnoteColors.RedDelete,
-                                        modifier = Modifier.size(12.dp)
+                                        modifier = Modifier.size(13.dp)
                                     )
                                 }
                             }
@@ -377,17 +380,19 @@ fun NotesListScreen(
                         if (!isTrash) {
                             IconButton(
                                 onClick = onNewNote,
-                                modifier = Modifier.testTag("notes_list_new_note_button")
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("notes_list_new_note_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.EditNote,
                                     contentDescription = "Criar nova nota",
                                     tint = AnoteColors.AmberDark,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(36.dp)
                                 )
                             }
                         } else {
-                            Spacer(modifier = Modifier.width(36.dp))
+                            Spacer(modifier = Modifier.width(48.dp))
                         }
                     } else {
                         val hasSelected = selectedNoteIds.isNotEmpty()
@@ -616,7 +621,7 @@ fun NotesListScreen(
 
                     if (groupedNotes.isNotEmpty()) {
                         groupedNotes.forEach { (groupTitle, itemsList) ->
-                            item(key = groupTitle) {
+                            item(key = "list_group_$groupTitle") {
                                 Text(
                                     text = groupTitle,
                                     fontSize = 12.sp,
@@ -972,28 +977,31 @@ private fun TrashNoteRow(
         modifier = Modifier
             .fillMaxWidth()
             .drawBehind {
+                if (size.width <= 0f || size.height <= 0f) return@drawBehind
                 if (paperBg != null) {
                     drawRect(color = paperBg.copy(alpha = 0.92f))
                 }
                 if (showLines) {
                     val step = 13.dp.toPx()
                     val stroke = 0.8.dp.toPx()
-                    var y = step
-                    while (y < size.height - 2f) {
-                        drawLine(
-                            color = lineColor,
-                            start = Offset(0f, y),
-                            end = Offset(size.width, y),
-                            strokeWidth = stroke
-                        )
-                        y += step
+                    if (step > 0f) {
+                        var y = step
+                        while (y < size.height - 2f) {
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(0f, y),
+                                end = Offset(size.width, y),
+                                strokeWidth = stroke
+                            )
+                            y += step
+                        }
                     }
                 }
                 if (accentColor != null) {
                     drawRect(
                         color = accentColor,
                         topLeft = Offset.Zero,
-                        size = Size(4.dp.toPx(), size.height)
+                        size = Size(4.dp.toPx().coerceAtMost(size.width), size.height)
                     )
                 }
             }
@@ -1090,28 +1098,31 @@ private fun SwipeableNoteRow(
                 .offset { IntOffset(animatedOffset.roundToInt(), 0) }
                 .fillMaxWidth()
                 .drawBehind {
+                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
                     if (rowBgColor != Color.Transparent) {
                         drawRect(color = rowBgColor)
                     }
                     if (showLines) {
                         val step = 13.dp.toPx()
                         val stroke = 0.8.dp.toPx()
-                        var y = step
-                        while (y < size.height - 2f) {
-                            drawLine(
-                                color = lineColor,
-                                start = Offset(0f, y),
-                                end = Offset(size.width, y),
-                                strokeWidth = stroke
-                            )
-                            y += step
+                        if (step > 0f) {
+                            var y = step
+                            while (y < size.height - 2f) {
+                                drawLine(
+                                    color = lineColor,
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = stroke
+                                )
+                                y += step
+                            }
                         }
                     }
                     if (accentColor != null) {
                         drawRect(
                             color = accentColor,
                             topLeft = Offset.Zero,
-                            size = Size(4.dp.toPx(), size.height)
+                            size = Size(4.dp.toPx().coerceAtMost(size.width), size.height)
                         )
                     }
                 }
@@ -1270,25 +1281,28 @@ private fun GalleryNoteCard(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
+                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
                     if (showLines) {
                         val step = 14.dp.toPx()
                         val stroke = 0.8.dp.toPx()
-                        var y = step
-                        while (y < size.height - 2f) {
-                            drawLine(
-                                color = lineColor,
-                                start = Offset(0f, y),
-                                end = Offset(size.width, y),
-                                strokeWidth = stroke
-                            )
-                            y += step
+                        if (step > 0f) {
+                            var y = step
+                            while (y < size.height - 2f) {
+                                drawLine(
+                                    color = lineColor,
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = stroke
+                                )
+                                y += step
+                            }
                         }
                     }
                     if (accentColor != null) {
                         drawRect(
                             color = accentColor,
                             topLeft = Offset.Zero,
-                            size = Size(size.width, 3.dp.toPx())
+                            size = Size(size.width, 3.dp.toPx().coerceAtMost(size.height))
                         )
                     }
                 }
