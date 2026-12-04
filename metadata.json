@@ -1,0 +1,8 @@
+{
+  "name": "AnoteVocê",
+  "description": "Aplicativo nativo de notas com pastas, checklist, tabelas, scanner de documentos, formatação de cores e proteção por senha.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,79 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.PhotoTransform
+import com.example.data.model.UserProfile
+import com.google.gson.Gson
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.anoteDataStore: DataStore<Preferences> by preferencesDataStore(name = "anote_voce_prefs")
+
+class NotesPreferences(private val context: Context) {
+    private val gson = Gson()
+
+    companion object {
+        private val KEY_SEEDED = booleanPreferencesKey("seeded_v1")
+        private val KEY_AUTO_SORT_SET = booleanPreferencesKey("auto_sort_set")
+        private val KEY_AUTO_SORT_VAL = booleanPreferencesKey("auto_sort_val")
+        private val KEY_PROFILE_JSON = stringPreferencesKey("user_profile_v1")
+    }
+
+    val autoSortChecklistFlow: Flow<Boolean?> = context.anoteDataStore.data.map { prefs ->
+        if (prefs[KEY_AUTO_SORT_SET] == true) prefs[KEY_AUTO_SORT_VAL] ?: false else null
+    }
+
+    val userProfileFlow: Flow<UserProfile> = context.anoteDataStore.data.map { prefs ->
+        val raw = prefs[KEY_PROFILE_JSON]
+        if (raw.isNullOrBlank()) {
+            UserProfile()
+        } else {
+            try {
+                val p = gson.fromJson(raw, UserProfile::class.java)
+                UserProfile(
+                    name = p?.name ?: "",
+                    phone = p?.phone ?: "",
+                    email = p?.email ?: "",
+                    photo = p?.photo,
+                    photoTransform = p?.photoTransform?.let {
+                        PhotoTransform(
+                            x = it.x,
+                            y = it.y,
+                            scale = if (it.scale <= 0f) 1f else it.scale,
+                            rotate = it.rotate
+                        )
+                    }
+                )
+            } catch (_: Exception) {
+                UserProfile()
+            }
+        }
+    }
+
+    suspend fun isSeeded(): Boolean =
+        context.anoteDataStore.data.first()[KEY_SEEDED] == true
+
+    suspend fun markSeeded() {
+        context.anoteDataStore.edit { it[KEY_SEEDED] = true }
+    }
+
+    suspend fun setAutoSortChecklist(enabled: Boolean) {
+        context.anoteDataStore.edit {
+            it[KEY_AUTO_SORT_SET] = true
+            it[KEY_AUTO_SORT_VAL] = enabled
+        }
+    }
+
+    suspend fun saveUserProfile(profile: UserProfile) {
+        context.anoteDataStore.edit {
+            it[KEY_PROFILE_JSON] = gson.toJson(profile)
+        }
+    }
+}

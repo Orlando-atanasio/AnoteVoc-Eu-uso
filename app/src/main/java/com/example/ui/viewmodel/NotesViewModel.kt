@@ -1,0 +1,764 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.room.Room
+import com.example.data.local.AppDatabase
+import com.example.data.local.NotesPreferences
+import com.example.data.model.BodySpan
+import com.example.data.model.ChecklistItem
+import com.example.data.model.Folder
+import com.example.data.model.Note
+import com.example.data.model.NoteFormat
+import com.example.data.model.ShareDraft
+import com.example.data.model.TableData
+import com.example.data.model.UserProfile
+import com.example.data.repository.NotesRepository
+import com.example.utils.BackupActionResult
+import com.example.utils.BackupManager
+import com.example.utils.BackupParseResult
+import com.example.utils.LockUtils
+import com.example.utils.ParsedBackup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+
+enum class ViewMode {
+    FOLDERS,
+    NOTES_LIST,
+    NOTE_EDITOR
+}
+
+data class BodyHistoryEntry(
+    val body: String,
+    val bodySpans: List<BodySpan>?,
+    val kind: String // "base" | "typing" | "discrete"
+)
+
+class NotesViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = Room.databaseBuilder(
+        application,
+        AppDatabase::class.java,
+        "anote_voce.db"
+    ).build()
+
+    private val prefs = NotesPreferences(application)
+    private val repository = NotesRepository(application, db, prefs)
+
+    val folders: StateFlow<List<Folder>> = repository.foldersFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val notes: StateFlow<List<Note>> = repository.notesFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val autoSortChecklist: StateFlow<Boolean?> = repository.autoSortChecklistFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
+    )
+
+    val userProfile: StateFlow<UserProfile> = repository.userProfileFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        UserProfile()
+    )
+
+    private val _viewMode = MutableStateFlow(ViewMode.FOLDERS)
+    val viewMode: StateFlow<ViewMode> = _viewMode.asStateFlow()
+
+    private val _currentFolderId = MutableStateFlow("all")
+    val currentFolderId: StateFlow<String> = _currentFolderId.asStateFlow()
+
+    private val _currentNoteId = MutableStateFlow<String?>(null)
+    val currentNoteId: StateFlow<String?> = _currentNoteId.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _isSelectionMode = MutableStateFlow(false)
+    val isSelectionMode: StateFlow<Boolean> = _isSelectionMode.asStateFlow()
+
+    private val _selectedNoteIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedNoteIds: StateFlow<Set<String>> = _selectedNoteIds.asStateFlow()
+
+    private val _pendingLockedNote = MutableStateFlow<Note?>(null)
+    val pendingLockedNote: StateFlow<Note?> = _pendingLockedNote.asStateFlow()
+
+    private val _unlockError = MutableStateFlow(false)
+    val unlockError: StateFlow<Boolean> = _unlockError.asStateFlow()
+
+    private val _shareQueue = MutableStateFlow<List<ShareDraft>>(emptyList())
+    val shareQueue: StateFlow<List<ShareDraft>> = _shareQueue.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _pendingRestore = MutableStateFlow<ParsedBackup?>(null)
+    val pendingRestore: StateFlow<ParsedBackup?> = _pendingRestore.asStateFlow()
+
+    // Global undo/redo for the active note body
+    private val bodyHistory = mutableListOf<BodyHistoryEntry>()
+    private var bodyCursor = -1
+    private var lastPushTimeMs = 0L
+    private var historyNoteId: String? = null
+
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    // Increment whenever undo/redo forces editor text replacement
+    private val _editorRevision = MutableStateFlow(0)
+    val editorRevision: StateFlow<Int> = _editorRevision.asStateFlow()
+
+    private var autoLockJob: Job? = null
+    private var lastShareKey: String? = null
+
+    val currentNote: StateFlow<Note?> = combine(notes, _currentNoteId) { list, id ->
+        list.firstOrNull { it.id == id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val currentFolder: StateFlow<Folder> = combine(folders, _currentFolderId) { list, fid ->
+        if (fid == "trash") {
+            Folder(id = "trash", name = "Apagadas")
+        } else {
+            list.firstOrNull { it.id == fid } ?: list.firstOrNull() ?: Folder(id = "all", name = "Todas no Meu Phone", isSystemRoot = true)
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        Folder(id = "all", name = "Todas no Meu Phone", isSystemRoot = true)
+    )
+
+    val hasUnlockedNotes: StateFlow<Boolean> = combine(notes, MutableStateFlow(Unit)) { list, _ ->
+        list.any { it.isLocked && it.isUnlockedTemp }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    init {
+        viewModelScope.launch {
+            repository.initializeIfNeeded()
+        }
+        resetAutoLockTimer()
+    }
+
+    fun registerUserActivity() {
+        resetAutoLockTimer()
+    }
+
+    private fun resetAutoLockTimer() {
+        autoLockJob?.cancel()
+        autoLockJob = viewModelScope.launch {
+            delay(60_000L)
+            if (hasUnlockedNotes.value) {
+                lockAllNotes()
+            }
+        }
+    }
+
+    fun onAppBackground() {
+        lockAllNotes()
+    }
+
+    fun showToast(message: String) {
+        _toastMessage.value = message
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    // Incoming share target (ACTION_SEND)
+    fun enqueueIncomingShare(title: String?, text: String?) {
+        val bodyText = (text ?: "").trim()
+        val titleText = (title ?: "").trim()
+        if (bodyText.isEmpty() && titleText.isEmpty()) return
+        val key = "$titleText|$bodyText"
+        if (key == lastShareKey) return
+        lastShareKey = key
+        val resolvedTitle = when {
+            titleText.isNotEmpty() -> titleText
+            bodyText.isNotEmpty() -> bodyText.take(40)
+            else -> "Compartilhado"
+        }
+        _shareQueue.value = _shareQueue.value + ShareDraft(resolvedTitle, bodyText)
+    }
+
+    fun saveShareToFolder(folderId: String) {
+        val draft = _shareQueue.value.firstOrNull() ?: return
+        _shareQueue.value = _shareQueue.value.drop(1)
+        viewModelScope.launch {
+            val created = repository.createNote(folderId, draft.title, draft.body)
+            seedHistoryFor(created)
+            _currentFolderId.value = folderId
+            _currentNoteId.value = created.id
+            _viewMode.value = ViewMode.NOTE_EDITOR
+        }
+    }
+
+    fun discardPendingShare() {
+        _shareQueue.value = _shareQueue.value.drop(1)
+    }
+
+    // Navigation
+    fun goToFolder(folderId: String) {
+        registerUserActivity()
+        _currentFolderId.value = folderId
+        _searchQuery.value = ""
+        exitSelectionMode()
+        _viewMode.value = ViewMode.NOTES_LIST
+    }
+
+    fun goToFolders() {
+        registerUserActivity()
+        _searchQuery.value = ""
+        exitSelectionMode()
+        _currentFolderId.value = "all"
+        _viewMode.value = ViewMode.FOLDERS
+    }
+
+    fun openNote(note: Note) {
+        registerUserActivity()
+        if (note.isLockedClosed) {
+            _unlockError.value = false
+            _pendingLockedNote.value = note
+        } else {
+            seedHistoryFor(note)
+            _currentNoteId.value = note.id
+            _viewMode.value = ViewMode.NOTE_EDITOR
+        }
+    }
+
+    fun dismissUnlockPrompt() {
+        _pendingLockedNote.value = null
+        _unlockError.value = false
+    }
+
+    fun submitUnlockPendingNote(password: String) {
+        val target = _pendingLockedNote.value ?: return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.Default) {
+                LockUtils.verifyPassword(password, target.lockSalt, target.lockHash)
+            }
+            if (ok) {
+                repository.unlockNoteTemp(target.id)
+                seedHistoryFor(target)
+                _currentNoteId.value = target.id
+                _viewMode.value = ViewMode.NOTE_EDITOR
+                _pendingLockedNote.value = null
+                _unlockError.value = false
+                resetAutoLockTimer()
+            } else {
+                _unlockError.value = true
+            }
+        }
+    }
+
+    fun backFromEditor() {
+        registerUserActivity()
+        val note = currentNote.value
+        if (note != null && note.isEmpty() && !note.isLocked) {
+            viewModelScope.launch {
+                repository.purgeNote(note.id)
+                _currentNoteId.value = null
+                _viewMode.value = ViewMode.NOTES_LIST
+            }
+        } else {
+            _currentNoteId.value = null
+            _viewMode.value = ViewMode.NOTES_LIST
+        }
+    }
+
+    // Selection & Search
+    fun setSearchQuery(q: String) {
+        registerUserActivity()
+        _searchQuery.value = q
+    }
+
+    fun setSelectionMode(enabled: Boolean) {
+        registerUserActivity()
+        _isSelectionMode.value = enabled
+        if (!enabled) _selectedNoteIds.value = emptySet()
+    }
+
+    fun exitSelectionMode() {
+        _isSelectionMode.value = false
+        _selectedNoteIds.value = emptySet()
+    }
+
+    fun toggleSelectNote(id: String) {
+        registerUserActivity()
+        val cur = _selectedNoteIds.value
+        _selectedNoteIds.value = if (cur.contains(id)) cur - id else cur + id
+    }
+
+    fun toggleSelectAll(visibleIds: List<String>) {
+        registerUserActivity()
+        val cur = _selectedNoteIds.value
+        _selectedNoteIds.value = if (visibleIds.isNotEmpty() && cur.size == visibleIds.size) {
+            emptySet()
+        } else {
+            visibleIds.toSet()
+        }
+    }
+
+    // Folder CRUD
+    fun createFolder(name: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.createFolder(name)
+        }
+    }
+
+    fun renameFolder(id: String, newName: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.updateFolderName(id, newName)
+        }
+    }
+
+    fun moveFolder(fromMovableIndex: Int, toMovableIndex: Int) {
+        registerUserActivity()
+        val currentMovable = folders.value.filter { !it.isSystemRoot }
+        if (fromMovableIndex !in currentMovable.indices || toMovableIndex !in currentMovable.indices) return
+        val mutable = currentMovable.toMutableList()
+        val item = mutable.removeAt(fromMovableIndex)
+        mutable.add(toMovableIndex, item)
+        viewModelScope.launch {
+            repository.reorderFolders(mutable.map { it.id })
+        }
+    }
+
+    fun deleteFolder(id: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.deleteFolder(id)
+            if (_currentFolderId.value == id) {
+                _currentFolderId.value = "all"
+            }
+            exitSelectionMode()
+        }
+    }
+
+    // Note CRUD
+    fun createNewNote(folderId: String? = null) {
+        registerUserActivity()
+        val targetFolder = folderId ?: if (_currentFolderId.value == "all" || _currentFolderId.value == "trash") "notas" else _currentFolderId.value
+        viewModelScope.launch {
+            val created = repository.createNote(targetFolder)
+            seedHistoryFor(created)
+            _currentNoteId.value = created.id
+            _viewMode.value = ViewMode.NOTE_EDITOR
+        }
+    }
+
+    fun updateNoteTitle(noteId: String, title: String) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        if (note.title == title) return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(title = title))
+        }
+    }
+
+    fun updateNoteBodyAndSpans(
+        noteId: String,
+        body: String,
+        spans: List<BodySpan>?,
+        historyKind: String = "typing"
+    ) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        recordHistory(noteId, body, spans, historyKind)
+        viewModelScope.launch {
+            repository.updateNote(note.copy(body = body, bodySpans = spans))
+        }
+    }
+
+    fun updateNoteFormat(noteId: String, format: NoteFormat) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(format = format))
+        }
+    }
+
+    fun updateNotePageBackground(noteId: String, pageBackground: String?) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(pageBackground = pageBackground))
+        }
+    }
+
+    fun updateNotePageColor(noteId: String, pageColor: String?) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(pageColor = pageColor))
+        }
+    }
+
+    fun updateNoteChecklist(noteId: String, checklist: List<ChecklistItem>?) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(checklist = checklist?.takeIf { it.isNotEmpty() }))
+        }
+    }
+
+    fun updateNoteTable(noteId: String, table: TableData?) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(table = table))
+        }
+    }
+
+    fun attachScanToNote(noteId: String, scanPath: String?) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(
+                note.copy(
+                    hasScan = !scanPath.isNullOrBlank(),
+                    scanDataUrl = scanPath
+                )
+            )
+        }
+    }
+
+    fun moveSingleNote(noteId: String, targetFolderId: String) {
+        registerUserActivity()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(folderId = targetFolderId), bumpTimestamp = false)
+            _currentNoteId.value = null
+            _viewMode.value = ViewMode.NOTES_LIST
+        }
+    }
+
+    fun softDeleteNote(noteId: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.softDeleteNote(noteId)
+            if (_currentNoteId.value == noteId) {
+                _currentNoteId.value = null
+                _viewMode.value = ViewMode.NOTES_LIST
+            }
+        }
+    }
+
+    fun deleteSelectedNotes(visibleIds: List<String>) {
+        registerUserActivity()
+        val targets = _selectedNoteIds.value.intersect(visibleIds.toSet()).toList()
+        viewModelScope.launch {
+            val (deleted, skippedLocked) = repository.softDeleteNotes(targets)
+            exitSelectionMode()
+            if (skippedLocked > 0) {
+                showToast("$deleted movida(s) para Apagadas. $skippedLocked bloqueada(s) ignorada(s).")
+            }
+        }
+    }
+
+    fun moveSelectedNotes(targetFolderId: String, visibleIds: List<String>) {
+        registerUserActivity()
+        val targets = _selectedNoteIds.value.intersect(visibleIds.toSet()).toList()
+        viewModelScope.launch {
+            val (_, skippedLocked) = repository.moveNotes(targets, targetFolderId)
+            exitSelectionMode()
+            if (skippedLocked > 0) {
+                showToast("$skippedLocked bloqueada(s) não movida(s).")
+            }
+        }
+    }
+
+    fun togglePin(noteId: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.togglePin(noteId)
+        }
+    }
+
+    fun restoreNote(noteId: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.restoreNote(noteId)
+        }
+    }
+
+    fun purgeNote(noteId: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.purgeNote(noteId)
+        }
+    }
+
+    fun purgeTrash() {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.purgeTrash()
+            exitSelectionMode()
+        }
+    }
+
+    fun lockNoteWithPassword(noteId: String, password: String, hint: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            val (salt, hash) = withContext(Dispatchers.Default) {
+                val s = LockUtils.generateSalt()
+                val h = LockUtils.hashPassword(password, s)
+                s to h
+            }
+            repository.setNoteLock(noteId, true, salt, hash, hint.trim().ifEmpty { null })
+        }
+    }
+
+    suspend fun verifyAndRemoveNoteLock(note: Note, password: String): Boolean {
+        registerUserActivity()
+        val ok = withContext(Dispatchers.Default) {
+            LockUtils.verifyPassword(password, note.lockSalt, note.lockHash)
+        }
+        if (ok) {
+            repository.setNoteLock(note.id, false)
+        }
+        return ok
+    }
+
+    fun lockAllNotes() {
+        repository.lockAllNotes()
+        val active = currentNote.value
+        if (active != null && active.isLocked) {
+            _currentNoteId.value = null
+            if (_viewMode.value == ViewMode.NOTE_EDITOR) {
+                _viewMode.value = ViewMode.NOTES_LIST
+            }
+        }
+    }
+
+    fun setAutoSortChecklist(enabled: Boolean) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.setAutoSortChecklist(enabled)
+        }
+    }
+
+    fun saveUserProfile(profile: UserProfile) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.saveUserProfile(profile)
+        }
+    }
+
+    // Undo / Redo for Note Editor body
+    private fun seedHistoryFor(note: Note) {
+        historyNoteId = note.id
+        bodyHistory.clear()
+        bodyHistory.add(BodyHistoryEntry(note.body, note.bodySpans, "base"))
+        bodyCursor = 0
+        lastPushTimeMs = 0L
+        refreshHistoryBounds()
+    }
+
+    fun ensureHistorySeeded(note: Note) {
+        if (historyNoteId != note.id) {
+            seedHistoryFor(note)
+        }
+    }
+
+    private fun recordHistory(noteId: String, body: String, spans: List<BodySpan>?, kind: String) {
+        if (historyNoteId != noteId) return
+        val top = bodyHistory.getOrNull(bodyCursor)
+        if (top != null && top.body == body && top.bodySpans == spans) return
+        val now = System.currentTimeMillis()
+        if (kind == "typing" && top != null && top.kind == "typing" && now - lastPushTimeMs < 1200L) {
+            bodyHistory[bodyCursor] = BodyHistoryEntry(body, spans, kind)
+            lastPushTimeMs = now
+            return
+        }
+        while (bodyHistory.size > bodyCursor + 1) {
+            bodyHistory.removeAt(bodyHistory.lastIndex)
+        }
+        bodyHistory.add(BodyHistoryEntry(body, spans, kind))
+        bodyCursor = bodyHistory.lastIndex
+        lastPushTimeMs = now
+        refreshHistoryBounds()
+    }
+
+    fun undoBody(noteId: String) {
+        registerUserActivity()
+        if (historyNoteId != noteId || bodyCursor <= 0) return
+        bodyCursor -= 1
+        val snap = bodyHistory[bodyCursor]
+        lastPushTimeMs = 0L
+        refreshHistoryBounds()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(body = snap.body, bodySpans = snap.bodySpans))
+            _editorRevision.value += 1
+        }
+    }
+
+    fun redoBody(noteId: String) {
+        registerUserActivity()
+        if (historyNoteId != noteId || bodyCursor >= bodyHistory.lastIndex) return
+        bodyCursor += 1
+        val snap = bodyHistory[bodyCursor]
+        lastPushTimeMs = 0L
+        refreshHistoryBounds()
+        val note = notes.value.firstOrNull { it.id == noteId } ?: return
+        viewModelScope.launch {
+            repository.updateNote(note.copy(body = snap.body, bodySpans = snap.bodySpans))
+            _editorRevision.value += 1
+        }
+    }
+
+    private fun refreshHistoryBounds() {
+        _canUndo.value = bodyCursor > 0
+        _canRedo.value = bodyCursor in 0 until bodyHistory.lastIndex
+    }
+
+    // Backup Save / Share / Import
+    fun saveBackupToDevice(name: String, folder: String) {
+        registerUserActivity()
+        viewModelScope.launch {
+            val result: BackupActionResult = withContext(Dispatchers.IO) {
+                BackupManager.saveBackupToDevice(
+                    getApplication(),
+                    folders.value,
+                    notes.value,
+                    userProfile.value,
+                    name,
+                    folder
+                )
+            }
+            showToast(result.message)
+        }
+    }
+
+    fun createShareBackupIntent(name: String, onReady: (Intent?) -> Unit) {
+        registerUserActivity()
+        viewModelScope.launch {
+            val intent = withContext(Dispatchers.IO) {
+                BackupManager.prepareShareBackupIntent(
+                    getApplication(),
+                    folders.value,
+                    notes.value,
+                    userProfile.value,
+                    name
+                )
+            }
+            onReady(intent)
+        }
+    }
+
+    fun parseBackupUri(uri: Uri) {
+        registerUserActivity()
+        viewModelScope.launch {
+            when (val res = withContext(Dispatchers.IO) { BackupManager.parseBackupFromUri(getApplication(), uri) }) {
+                is BackupParseResult.Success -> _pendingRestore.value = res.data
+                is BackupParseResult.Error -> showToast(res.message)
+            }
+        }
+    }
+
+    fun confirmRestoreBackup() {
+        val data = _pendingRestore.value ?: return
+        _pendingRestore.value = null
+        viewModelScope.launch {
+            val (addedFolders, addedNotes, _) = repository.importBackup(
+                data.folders,
+                data.notes,
+                data.profile
+            )
+            showToast("Backup restaurado: $addedNotes nota(s), $addedFolders pasta(s).")
+        }
+    }
+
+    fun cancelRestoreBackup() {
+        _pendingRestore.value = null
+    }
+
+    // Helpers for list grouping & counting
+    fun getFolderNoteCount(folderId: String): Int {
+        val all = notes.value
+        return when (folderId) {
+            "all" -> all.count { it.deletedAt == null }
+            "trash" -> all.count { it.deletedAt != null }
+            else -> all.count { it.folderId == folderId && it.deletedAt == null }
+        }
+    }
+
+    fun getFilteredNotes(folderId: String, query: String): List<Note> {
+        val all = notes.value
+        if (folderId == "trash") {
+            return all.filter { it.deletedAt != null }
+                .sortedByDescending { it.deletedAt ?: "" }
+        }
+        var result = all.filter { it.deletedAt == null }
+        if (folderId != "all") {
+            result = result.filter { it.folderId == folderId }
+        }
+        val trimmed = query.trim().lowercase()
+        if (trimmed.isNotEmpty()) {
+            result = result.filter { n ->
+                !n.isLockedClosed && (
+                    n.title.lowercase().contains(trimmed) ||
+                        n.body.lowercase().contains(trimmed) ||
+                        n.checklist?.any { it.text.lowercase().contains(trimmed) } == true
+                    )
+            }
+        }
+        return result.sortedByDescending { it.updatedAt }
+    }
+
+    companion object {
+        fun daysUntilPurge(deletedAt: String?): Int {
+            if (deletedAt.isNullOrBlank()) return 30
+            val deleted = runCatching { Instant.parse(deletedAt) }.getOrNull() ?: return 30
+            val elapsedDays = ChronoUnit.DAYS.between(deleted, Instant.now())
+            return (30 - elapsedDays).coerceIn(0, 30).toInt()
+        }
+
+        fun dateGroupKey(updatedAt: String): String {
+            val instant = runCatching { Instant.parse(updatedAt) }.getOrNull() ?: return "Anteriores"
+            val noteDate = LocalDateTime.ofInstant(instant, ZoneId.systemDefault()).toLocalDate()
+            val today = LocalDate.now()
+            val diffDays = ChronoUnit.DAYS.between(noteDate, today)
+            return when {
+                diffDays <= 0 -> "Hoje"
+                diffDays == 1L -> "Ontem"
+                diffDays <= 7L -> "Últimos 7 Dias"
+                else -> "Anteriores"
+            }
+        }
+
+        fun formatTime(updatedAt: String, fallback: String): String {
+            val instant = runCatching { Instant.parse(updatedAt) }.getOrNull() ?: return fallback
+            val ldt = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
+            return "%02d:%02d".format(ldt.hour, ldt.minute)
+        }
+    }
+}

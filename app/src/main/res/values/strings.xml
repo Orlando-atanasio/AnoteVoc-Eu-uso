@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AnoteVocê</string>
+    <string name="tagline">SUAS NOTAS</string>
+    <string name="folders_title">Pastas</string>
+    <string name="on_this_phone">Neste Phone</string>
+    <string name="edit">Editar</string>
+    <string name="done">OK</string>
+    <string name="cancel">Cancelar</string>
+    <string name="trash_title">Apagadas</string>
+    <string name="new_folder">Nova Pasta</string>
+    <string name="new_note">Nova Nota</string>
+    <string name="search_placeholder">Buscar</string>
+    <string name="search_in_note_placeholder">Buscar nesta nota</string>
+    <string name="lock_now">Bloquear Agora</string>
+    <string name="empty_trash">Esvaziar Apagadas</string>
+    <string name="untitled">Sem título</string>
+    <string name="note_locked_subtitle">Nota Bloqueada</string>
+    <string name="no_additional_text">Nenhum texto adicional</string>
+    <string name="share_note_title">Compartilhar Nota</string>
+</resources>
