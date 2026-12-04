@@ -28,14 +28,68 @@ data class NoteFormat(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val underline: Boolean = false,
-    val strikethrough: Boolean = false
+    val strikethrough: Boolean = false,
+    val checklistPosition: Int? = null
 )
+
+data class InlineFormatState(
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strikethrough: Boolean = false
+) {
+    fun hasAny(): Boolean = bold || italic || underline || strikethrough
+
+    fun isActive(kind: String): Boolean = when (kind) {
+        "bold" -> bold
+        "italic" -> italic
+        "underline" -> underline
+        "strikethrough" -> strikethrough
+        else -> false
+    }
+
+    fun withKind(kind: String, value: Boolean): InlineFormatState = when (kind) {
+        "bold" -> copy(bold = value)
+        "italic" -> copy(italic = value)
+        "underline" -> copy(underline = value)
+        "strikethrough" -> copy(strikethrough = value)
+        else -> this
+    }
+
+    fun toggled(kind: String): InlineFormatState = withKind(kind, !isActive(kind))
+}
 
 data class BodySpan(
     val text: String,
     val color: String? = null,
-    val bg: String? = null
-)
+    val bg: String? = null,
+    val bold: Boolean? = null,
+    val italic: Boolean? = null,
+    val underline: Boolean? = null,
+    val strikethrough: Boolean? = null
+) {
+    fun hasAnyStyle(): Boolean =
+        color != null || bg != null || bold == true || italic == true || underline == true || strikethrough == true
+
+    fun hasInlineStyle(kind: String): Boolean = when (kind) {
+        "bold" -> bold == true
+        "italic" -> italic == true
+        "underline" -> underline == true
+        "strikethrough" -> strikethrough == true
+        else -> false
+    }
+
+    fun withInlineStyle(kind: String, active: Boolean): BodySpan {
+        val flag = active.takeIf { it }
+        return when (kind) {
+            "bold" -> copy(bold = flag)
+            "italic" -> copy(italic = flag)
+            "underline" -> copy(underline = flag)
+            "strikethrough" -> copy(strikethrough = flag)
+            else -> this
+        }
+    }
+}
 
 data class Note(
     val id: String,

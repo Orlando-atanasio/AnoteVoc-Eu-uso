@@ -23,15 +23,9 @@ class NotesPreferences(private val context: Context) {
         private val KEY_SEEDED = booleanPreferencesKey("seeded_v1")
         private val KEY_STARTER_FOLDERS_V2 = booleanPreferencesKey("starter_folders_v2")
         private val KEY_STARTER_FOLDERS_V3 = booleanPreferencesKey("starter_folders_v3")
-        private val KEY_AUTO_SORT_SET = booleanPreferencesKey("auto_sort_set")
-        private val KEY_AUTO_SORT_VAL = booleanPreferencesKey("auto_sort_val")
         private val KEY_PROFILE_JSON = stringPreferencesKey("user_profile_v1")
         private val KEY_NOTES_GALLERY_VIEW = booleanPreferencesKey("notes_gallery_view")
         private val KEY_DARK_MODE = booleanPreferencesKey("dark_mode")
-    }
-
-    val autoSortChecklistFlow: Flow<Boolean?> = context.anoteDataStore.data.map { prefs ->
-        if (prefs[KEY_AUTO_SORT_SET] == true) prefs[KEY_AUTO_SORT_VAL] ?: false else null
     }
 
     val notesGalleryViewFlow: Flow<Boolean> = context.anoteDataStore.data.map { prefs ->
@@ -88,13 +82,6 @@ class NotesPreferences(private val context: Context) {
 
     suspend fun markStarterFoldersV3() {
         context.anoteDataStore.edit { it[KEY_STARTER_FOLDERS_V3] = true }
-    }
-
-    suspend fun setAutoSortChecklist(enabled: Boolean) {
-        context.anoteDataStore.edit {
-            it[KEY_AUTO_SORT_SET] = true
-            it[KEY_AUTO_SORT_VAL] = enabled
-        }
     }
 
     suspend fun saveUserProfile(profile: UserProfile) {

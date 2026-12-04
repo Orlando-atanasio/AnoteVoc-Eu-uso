@@ -51,7 +51,6 @@ class NotesRepository(
         entities.map { it.toDomain(isUnlockedTemp = unlocked.contains(it.id)) }
     }
 
-    val autoSortChecklistFlow: Flow<Boolean?> = prefs.autoSortChecklistFlow
     val userProfileFlow: Flow<UserProfile> = prefs.userProfileFlow
     val notesGalleryViewFlow: Flow<Boolean> = prefs.notesGalleryViewFlow
     val darkModeFlow: Flow<Boolean> = prefs.isDarkModeFlow
@@ -371,10 +370,6 @@ class NotesRepository(
 
     fun lockAllNotes() {
         unlockedNoteIds.value = emptySet()
-    }
-
-    suspend fun setAutoSortChecklist(enabled: Boolean) {
-        prefs.setAutoSortChecklist(enabled)
     }
 
     suspend fun saveUserProfile(profile: UserProfile) {

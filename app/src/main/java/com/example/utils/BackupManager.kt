@@ -271,12 +271,14 @@ object BackupManager {
             val format = o.get("format")?.takeIf { it.isJsonObject }?.asJsonObject?.let { fo ->
                 val h = fo.optString("hierarchy")
                 val validHierarchy = if (h != null && h in listOf("title", "heading", "subheading", "body")) h else "body"
+                val checklistPos = fo.optInt("checklistPosition")?.takeIf { it >= 0 }
                 NoteFormat(
                     hierarchy = validHierarchy,
                     bold = fo.optBoolean("bold", false),
                     italic = fo.optBoolean("italic", false),
                     underline = fo.optBoolean("underline", false),
-                    strikethrough = fo.optBoolean("strikethrough", false)
+                    strikethrough = fo.optBoolean("strikethrough", false),
+                    checklistPosition = checklistPos
                 )
             }
 
@@ -287,7 +289,19 @@ object BackupManager {
                 if (text.isEmpty()) return@mapNotNull null
                 val c = so.optString("color")?.takeIf { hexRegex.matches(it) }
                 val b = so.optString("bg")?.takeIf { hexRegex.matches(it) }
-                BodySpan(text = text, color = c, bg = b)
+                val bold = so.optBoolean("bold", false).takeIf { it }
+                val italic = so.optBoolean("italic", false).takeIf { it }
+                val underline = so.optBoolean("underline", false).takeIf { it }
+                val strikethrough = so.optBoolean("strikethrough", false).takeIf { it }
+                BodySpan(
+                    text = text,
+                    color = c,
+                    bg = b,
+                    bold = bold,
+                    italic = italic,
+                    underline = underline,
+                    strikethrough = strikethrough
+                )
             }?.takeIf { it.isNotEmpty() }
 
             val rawScan = o.optString("scanDataUrl")
@@ -360,5 +374,10 @@ object BackupManager {
     private fun JsonObject.optFloat(key: String, default: Float): Float {
         val el = get(key) ?: return default
         return if (el.isJsonPrimitive && el.asJsonPrimitive.isNumber) el.asFloat else default
+    }
+
+    private fun JsonObject.optInt(key: String): Int? {
+        val el = get(key) ?: return null
+        return if (el.isJsonPrimitive && el.asJsonPrimitive.isNumber) el.asInt else null
     }
 }

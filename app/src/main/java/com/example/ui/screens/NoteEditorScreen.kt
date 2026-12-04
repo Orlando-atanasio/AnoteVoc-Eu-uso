@@ -33,28 +33,27 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
-import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +79,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -88,6 +88,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -106,17 +108,16 @@ import androidx.core.content.ContextCompat
 import com.example.data.model.BodySpan
 import com.example.data.model.ChecklistItem
 import com.example.data.model.Folder
+import com.example.data.model.InlineFormatState
 import com.example.data.model.Note
 import com.example.data.model.NoteFormat
 import com.example.data.model.TableData
-import com.example.data.model.TextHierarchy
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.CameraCaptureModal
 import com.example.ui.components.PasscodePromptDialog
 import com.example.ui.components.SetPasswordSheet
 import com.example.ui.components.TableEditorCard
 import com.example.ui.components.TextColorSheet
-import com.example.ui.components.TextFormatSheet
 import com.example.ui.theme.AnoteColors
 import com.example.utils.ImageUtils
 import com.example.utils.RichTextSpans
@@ -128,24 +129,23 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val FONT_SIZES = listOf(17, 18, 19, 20, 21, 22, 23, 24, 25)
+private val FONT_SIZES = listOf(17, 20, 24, 28)
 
 @Composable
 fun NoteEditorScreen(
     note: Note,
     folderName: String,
     movableFolders: List<Folder>,
-    autoSortChecklist: Boolean?,
     canUndo: Boolean,
     canRedo: Boolean,
     editorRevision: Int,
     onBack: () -> Unit,
     onUpdateTitle: (String) -> Unit,
-    onUpdateBodyAndSpans: (String, List<BodySpan>?, String) -> Unit,
+    onUpdateBodyAndSpans: (String, List<BodySpan>?, String, Int?) -> Unit,
     onUpdateFormat: (NoteFormat) -> Unit,
     onUpdatePageBackground: (String?) -> Unit,
     onUpdatePageColor: (String?) -> Unit,
-    onUpdateChecklist: (List<ChecklistItem>?) -> Unit,
+    onUpdateChecklist: (List<ChecklistItem>?, Int?) -> Unit,
     onUpdateTable: (TableData?) -> Unit,
     onAttachScan: (String?) -> Unit,
     onTogglePin: () -> Unit,
@@ -154,7 +154,6 @@ fun NoteEditorScreen(
     onDeleteNote: () -> Unit,
     onMoveNote: (String) -> Unit,
     onNewNote: () -> Unit,
-    onSetAutoSortChecklist: (Boolean) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onShowToast: (String) -> Unit
@@ -162,9 +161,7 @@ fun NoteEditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var showFontSizeMenu by remember { mutableStateOf(false) }
     var showActionMenu by remember { mutableStateOf(false) }
-    var showFormattingSheet by remember { mutableStateOf(false) }
     var showColorSheet by remember { mutableStateOf(false) }
     var colorScope by remember { mutableStateOf("selection") }
     var colorHint by remember { mutableStateOf("") }
@@ -174,20 +171,19 @@ fun NoteEditorScreen(
     var showUnlockToRemove by remember { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showAutoSortAlert by remember { mutableStateOf(false) }
     var showMoveModal by remember { mutableStateOf(false) }
     var isToolbarExpanded by remember { mutableStateOf(true) }
 
     // Session-only font size (resets to 17 per note)
     var fontSizeSp by remember(note.id) { mutableIntStateOf(17) }
 
-    // Format persisted per note
-    val format = note.format ?: NoteFormat()
-    val hierarchy = TextHierarchy.fromKey(format.hierarchy)
-    val isBold = format.bold
-    val isItalic = format.italic
-    val isUnderline = format.underline
-    val isStrikethrough = format.strikethrough
+    // Inline B/I/U/S typing & selection state for the body only (never affects the title)
+    var typingStyle by remember(note.id) {
+        mutableStateOf(
+            RichTextSpans.stylesAt(note.bodySpans, note.body, note.body.length, note.body.length)
+        )
+    }
+    var lastEditorRevision by remember(note.id) { mutableIntStateOf(editorRevision) }
 
     // In-note search
     var isSearchOpen by remember { mutableStateOf(false) }
@@ -211,6 +207,32 @@ fun NoteEditorScreen(
     // Checklist new item state
     var newChecklistText by remember(note.id) { mutableStateOf("") }
     val newChecklistFocus = remember { FocusRequester() }
+    val firstChecklistItemFocus = remember { FocusRequester() }
+    var shouldFocusFirstChecklistItem by remember(note.id) { mutableStateOf(false) }
+
+    // Focus tracking for checklist cursor-placement rule
+    var isBodyFocused by remember(note.id) { mutableStateOf(false) }
+    var isAfterBodyFocused by remember(note.id) { mutableStateOf(false) }
+    var activeBodySlot by remember(note.id) { mutableStateOf("before") }
+
+    val hasChecklist = !note.checklist.isNullOrEmpty()
+    val checklistSplitPos = if (hasChecklist) {
+        (note.format?.checklistPosition ?: note.body.length).coerceIn(0, note.body.length)
+    } else {
+        note.body.length
+    }
+    val beforeBodyText = if (hasChecklist) note.body.substring(0, checklistSplitPos) else note.body
+    val beforeBodySpans = if (hasChecklist) {
+        RichTextSpans.sliceRange(note.bodySpans, note.body, 0, checklistSplitPos)
+    } else {
+        note.bodySpans
+    }
+    val afterBodyText = if (hasChecklist) note.body.substring(checklistSplitPos) else ""
+    val afterBodySpans = if (hasChecklist) {
+        RichTextSpans.sliceRange(note.bodySpans, note.body, checklistSplitPos, note.body.length)
+    } else {
+        null
+    }
 
     // Camera permission launcher
     val cameraPermLauncher = rememberLauncherForActivityResult(
@@ -235,42 +257,158 @@ fun NoteEditorScreen(
     val defaultTextColor = AnoteColors.TextPrimary
     val isDarkTheme = AnoteColors.isDark
 
-    // Rich body TextFieldValue synchronized with spans + selection
+    // Rich body TextFieldValues synchronized with spans + selection (and split around checklist when active)
     var bodyFieldValue by remember(note.id) {
         mutableStateOf(
             TextFieldValue(
                 annotatedString = RichTextSpans.toAnnotatedString(
-                    note.body,
-                    note.bodySpans,
-                    isBold,
-                    isItalic,
-                    isUnderline,
-                    isStrikethrough,
+                    body = beforeBodyText,
+                    spans = beforeBodySpans,
                     defaultTextColor = defaultTextColor
                 ),
-                selection = TextRange(note.body.length)
+                selection = TextRange(beforeBodyText.length)
+            )
+        )
+    }
+    var afterFieldValue by remember(note.id) {
+        mutableStateOf(
+            TextFieldValue(
+                annotatedString = RichTextSpans.toAnnotatedString(
+                    body = afterBodyText,
+                    spans = afterBodySpans,
+                    defaultTextColor = defaultTextColor
+                ),
+                selection = TextRange(afterBodyText.length)
             )
         )
     }
 
-    // Sync from external changes (undo/redo, whole-text color, note switch, theme change)
-    LaunchedEffect(note.id, editorRevision, note.body, note.bodySpans, isBold, isItalic, isUnderline, isStrikethrough, isDarkTheme) {
-        val currentText = bodyFieldValue.text
-        val nextAnnotated = RichTextSpans.toAnnotatedString(
-            note.body,
-            note.bodySpans,
-            isBold,
-            isItalic,
-            isUnderline,
-            isStrikethrough,
+    // Sync from external changes (undo/redo, whole-text color, note switch, theme change, checklist toggle)
+    LaunchedEffect(
+        note.id,
+        editorRevision,
+        note.body,
+        note.bodySpans,
+        hasChecklist,
+        checklistSplitPos,
+        isDarkTheme
+    ) {
+        val nextBeforeAnnotated = RichTextSpans.toAnnotatedString(
+            body = beforeBodyText,
+            spans = beforeBodySpans,
             defaultTextColor = defaultTextColor
         )
-        if (currentText != note.body || bodyFieldValue.annotatedString != nextAnnotated) {
-            val safeSel = TextRange(
-                bodyFieldValue.selection.start.coerceIn(0, note.body.length),
-                bodyFieldValue.selection.end.coerceIn(0, note.body.length)
+        val safeBeforeSel = TextRange(
+            bodyFieldValue.selection.start.coerceIn(0, beforeBodyText.length),
+            bodyFieldValue.selection.end.coerceIn(0, beforeBodyText.length)
+        )
+        if (bodyFieldValue.text != beforeBodyText || bodyFieldValue.annotatedString != nextBeforeAnnotated) {
+            bodyFieldValue = TextFieldValue(annotatedString = nextBeforeAnnotated, selection = safeBeforeSel)
+        }
+
+        val nextAfterAnnotated = RichTextSpans.toAnnotatedString(
+            body = afterBodyText,
+            spans = afterBodySpans,
+            defaultTextColor = defaultTextColor
+        )
+        val safeAfterSel = TextRange(
+            afterFieldValue.selection.start.coerceIn(0, afterBodyText.length),
+            afterFieldValue.selection.end.coerceIn(0, afterBodyText.length)
+        )
+        if (afterFieldValue.text != afterBodyText || afterFieldValue.annotatedString != nextAfterAnnotated) {
+            afterFieldValue = TextFieldValue(annotatedString = nextAfterAnnotated, selection = safeAfterSel)
+        }
+
+        if (lastEditorRevision != editorRevision) {
+            lastEditorRevision = editorRevision
+            val useAfter = hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)
+            typingStyle = if (useAfter) {
+                RichTextSpans.stylesAt(afterBodySpans, afterBodyText, safeAfterSel.min, safeAfterSel.max)
+            } else {
+                RichTextSpans.stylesAt(beforeBodySpans, beforeBodyText, safeBeforeSel.min, safeBeforeSel.max)
+            }
+        }
+    }
+
+    fun computeChecklistInsertPosition(): Int {
+        val fullLen = note.body.length
+        if (!isBodyFocused) {
+            // Cursor is not blinking in the body -> always open below existing text
+            return fullLen
+        }
+        val rawPos = bodyFieldValue.selection.start.coerceIn(0, fullLen)
+        if (rawPos == 0 || rawPos == fullLen) return rawPos
+        if (note.body[rawPos - 1] == '\n') return rawPos
+        val nextNewline = note.body.indexOf('\n', rawPos)
+        return if (nextNewline < 0) fullLen else nextNewline + 1
+    }
+
+    fun triggerInsertOrFocusChecklist() {
+        val existing = note.checklist
+        if (existing.isNullOrEmpty()) {
+            val insertPos = computeChecklistInsertPosition()
+            shouldFocusFirstChecklistItem = true
+            onUpdateChecklist(
+                listOf(ChecklistItem("item-${System.currentTimeMillis()}", "", false)),
+                insertPos
             )
-            bodyFieldValue = TextFieldValue(annotatedString = nextAnnotated, selection = safeSel)
+        } else {
+            runCatching { newChecklistFocus.requestFocus() }
+        }
+    }
+
+    fun activeFullSelection(): Pair<Int, Int> {
+        return if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
+            val s = afterFieldValue.selection.min.coerceIn(0, afterBodyText.length)
+            val e = afterFieldValue.selection.max.coerceIn(s, afterBodyText.length)
+            (checklistSplitPos + s) to (checklistSplitPos + e)
+        } else {
+            val s = bodyFieldValue.selection.min.coerceIn(0, beforeBodyText.length)
+            val e = bodyFieldValue.selection.max.coerceIn(s, beforeBodyText.length)
+            s to e
+        }
+    }
+
+    fun handleInlineStyleToggle(kind: String) {
+        val text = note.body
+        val (selStart, selEnd) = activeFullSelection()
+        if (selEnd > selStart) {
+            val (nextSpans, nowActive) = RichTextSpans.toggleInlineStyleRange(
+                spans = note.bodySpans,
+                plain = text,
+                start = selStart,
+                end = selEnd,
+                kind = kind
+            )
+            typingStyle = typingStyle.withKind(kind, nowActive)
+            if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
+                val sliceAfter = RichTextSpans.sliceRange(nextSpans, text, checklistSplitPos, text.length)
+                afterFieldValue = TextFieldValue(
+                    annotatedString = RichTextSpans.toAnnotatedString(
+                        body = afterBodyText,
+                        spans = sliceAfter,
+                        defaultTextColor = defaultTextColor
+                    ),
+                    selection = afterFieldValue.selection
+                )
+            } else {
+                val sliceBefore = if (hasChecklist) {
+                    RichTextSpans.sliceRange(nextSpans, text, 0, checklistSplitPos)
+                } else {
+                    nextSpans
+                }
+                bodyFieldValue = TextFieldValue(
+                    annotatedString = RichTextSpans.toAnnotatedString(
+                        body = beforeBodyText,
+                        spans = sliceBefore,
+                        defaultTextColor = defaultTextColor
+                    ),
+                    selection = bodyFieldValue.selection
+                )
+            }
+            onUpdateBodyAndSpans(text, nextSpans, "discrete", null)
+        } else {
+            typingStyle = typingStyle.toggled(kind)
         }
     }
 
@@ -307,52 +445,84 @@ fun NoteEditorScreen(
         }
     }
 
-    fun insertSnippetAtCaret(snippet: String) {
-        val text = bodyFieldValue.text
-        val selStart = bodyFieldValue.selection.min.coerceIn(0, text.length)
-        val selEnd = bodyFieldValue.selection.max.coerceIn(selStart, text.length)
-        val nextText = text.substring(0, selStart) + snippet + text.substring(selEnd)
-        val nextSpans = RichTextSpans.reconcileEditedText(text, note.bodySpans, nextText)
-        val nextPos = selStart + snippet.length
+    fun commitBeforeEdit(
+        newBefore: String,
+        newSelection: TextRange,
+        historyKind: String
+    ) {
+        val nextBeforeSpans = RichTextSpans.reconcileEditedText(beforeBodyText, beforeBodySpans, newBefore, typingStyle)
+        val combinedBody = if (hasChecklist) newBefore + afterBodyText else newBefore
+        val combinedSpans = if (hasChecklist) {
+            RichTextSpans.combineSpans(newBefore, nextBeforeSpans, afterBodyText, afterBodySpans)
+        } else {
+            nextBeforeSpans
+        }
+        val nextPos = if (hasChecklist) newBefore.length else null
         bodyFieldValue = TextFieldValue(
             annotatedString = RichTextSpans.toAnnotatedString(
-                nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
+                body = newBefore,
+                spans = nextBeforeSpans,
+                defaultTextColor = defaultTextColor
             ),
-            selection = TextRange(nextPos)
+            selection = newSelection
         )
-        onUpdateBodyAndSpans(nextText, nextSpans, "discrete")
+        onUpdateBodyAndSpans(combinedBody, combinedSpans, historyKind, nextPos)
+    }
+
+    fun commitAfterEdit(
+        newAfter: String,
+        newSelection: TextRange,
+        historyKind: String
+    ) {
+        val nextAfterSpans = RichTextSpans.reconcileEditedText(afterBodyText, afterBodySpans, newAfter, typingStyle)
+        val combinedBody = beforeBodyText + newAfter
+        val combinedSpans = RichTextSpans.combineSpans(beforeBodyText, beforeBodySpans, newAfter, nextAfterSpans)
+        afterFieldValue = TextFieldValue(
+            annotatedString = RichTextSpans.toAnnotatedString(
+                body = newAfter,
+                spans = nextAfterSpans,
+                defaultTextColor = defaultTextColor
+            ),
+            selection = newSelection
+        )
+        onUpdateBodyAndSpans(combinedBody, combinedSpans, historyKind, checklistSplitPos)
+    }
+
+    fun insertSnippetAtCaret(snippet: String) {
+        if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
+            val text = afterFieldValue.text
+            val selStart = afterFieldValue.selection.min.coerceIn(0, text.length)
+            val selEnd = afterFieldValue.selection.max.coerceIn(selStart, text.length)
+            val nextText = text.substring(0, selStart) + snippet + text.substring(selEnd)
+            commitAfterEdit(nextText, TextRange(selStart + snippet.length), "discrete")
+        } else {
+            val text = bodyFieldValue.text
+            val selStart = bodyFieldValue.selection.min.coerceIn(0, text.length)
+            val selEnd = bodyFieldValue.selection.max.coerceIn(selStart, text.length)
+            val nextText = text.substring(0, selStart) + snippet + text.substring(selEnd)
+            commitBeforeEdit(nextText, TextRange(selStart + snippet.length), "discrete")
+        }
     }
 
     fun indentCurrentLine(addSpaces: Boolean) {
-        val text = bodyFieldValue.text
-        val caret = bodyFieldValue.selection.start.coerceIn(0, text.length)
+        val useAfter = hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)
+        val text = if (useAfter) afterFieldValue.text else bodyFieldValue.text
+        val caret = (if (useAfter) afterFieldValue.selection.start else bodyFieldValue.selection.start).coerceIn(0, text.length)
         val lineStart = text.lastIndexOf('\n', caret - 1) + 1
         if (addSpaces) {
             val nextText = text.substring(0, lineStart) + "  " + text.substring(lineStart)
-            val nextSpans = RichTextSpans.reconcileEditedText(text, note.bodySpans, nextText)
             val nextCursor = (caret + 2).coerceIn(0, nextText.length)
-            bodyFieldValue = TextFieldValue(
-                annotatedString = RichTextSpans.toAnnotatedString(
-                    nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
-                ),
-                selection = TextRange(nextCursor)
-            )
-            onUpdateBodyAndSpans(nextText, nextSpans, "discrete")
+            if (useAfter) commitAfterEdit(nextText, TextRange(nextCursor), "discrete")
+            else commitBeforeEdit(nextText, TextRange(nextCursor), "discrete")
         } else {
             var remove = 0
             if (lineStart < text.length && text[lineStart] == ' ') remove++
             if (lineStart + 1 < text.length && text[lineStart + 1] == ' ') remove++
             if (remove > 0) {
                 val nextText = text.substring(0, lineStart) + text.substring(lineStart + remove)
-                val nextSpans = RichTextSpans.reconcileEditedText(text, note.bodySpans, nextText)
                 val nextCursor = (caret - remove).coerceAtLeast(lineStart)
-                bodyFieldValue = TextFieldValue(
-                    annotatedString = RichTextSpans.toAnnotatedString(
-                        nextText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
-                    ),
-                    selection = TextRange(nextCursor)
-                )
-                onUpdateBodyAndSpans(nextText, nextSpans, "discrete")
+                if (useAfter) commitAfterEdit(nextText, TextRange(nextCursor), "discrete")
+                else commitBeforeEdit(nextText, TextRange(nextCursor), "discrete")
             }
         }
     }
@@ -370,19 +540,6 @@ fun NoteEditorScreen(
             val fmt = DateTimeFormatter.ofPattern("d 'de' MMMM 'de' yyyy", Locale("pt", "BR"))
             "${ldt.format(fmt)} às ${note.timeFormatted}"
         }
-    }
-
-    val titleFontSize = when (hierarchy) {
-        TextHierarchy.TITLE -> 28.sp
-        TextHierarchy.HEADING -> 22.sp
-        TextHierarchy.SUBHEADING -> 20.sp
-        TextHierarchy.BODY -> 17.sp
-    }
-    val titleFontWeight = when {
-        isBold -> FontWeight.Black
-        hierarchy == TextHierarchy.TITLE || hierarchy == TextHierarchy.HEADING -> FontWeight.Bold
-        hierarchy == TextHierarchy.SUBHEADING -> FontWeight.SemiBold
-        else -> FontWeight.Normal
     }
 
     val lineSpacingPx = with(LocalDensity.current) { 28.sp.toPx() }
@@ -430,64 +587,6 @@ fun NoteEditorScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Font size picker
-                        Box {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .height(30.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(AnoteColors.BgCard)
-                                    .border(1.dp, AnoteColors.Amber.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                                    .clickable { showFontSizeMenu = true }
-                                    .padding(horizontal = 8.dp)
-                                    .testTag("font_size_picker_button")
-                            ) {
-                                Text(
-                                    text = fontSizeSp.toString(),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AnoteColors.TextPrimary
-                                )
-                                Icon(
-                                    imageVector = Icons.Filled.ArrowDropDown,
-                                    contentDescription = "Tamanho da letra",
-                                    tint = AnoteColors.TextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-
-                            DropdownMenu(
-                                expanded = showFontSizeMenu,
-                                onDismissRequest = { showFontSizeMenu = false },
-                                containerColor = AnoteColors.BgCard
-                            ) {
-                                FONT_SIZES.forEach { sz ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(sz.toString(), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                                if (sz == 17) {
-                                                    Text("Padrão", fontSize = 11.sp, color = AnoteColors.TextSecondary)
-                                                } else if (sz == fontSizeSp) {
-                                                    Text("✓", fontSize = 13.sp, color = AnoteColors.AmberDark)
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            fontSizeSp = sz
-                                            showFontSizeMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
                         IconButton(
                             onClick = onUndo,
                             enabled = canUndo,
@@ -755,67 +854,180 @@ fun NoteEditorScreen(
                             .fillMaxWidth()
                             .height(48.dp)
                             .background(AnoteColors.BgAccessory.copy(alpha = 0.94f))
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        IconButton(
-                            onClick = {
-                                if (note.table == null) {
-                                    onUpdateTable(TableData(listOf("", ""), listOf(listOf("", ""), listOf("", ""))))
-                                }
-                            },
-                            modifier = Modifier.testTag("toolbar_table_button")
-                        ) {
-                            Icon(Icons.Filled.TableChart, contentDescription = "Tabela", tint = AnoteColors.TextPrimary.copy(alpha = 0.8f))
-                        }
-
-                        TextButton(
-                            onClick = { showFormattingSheet = true },
-                            modifier = Modifier.testTag("toolbar_format_button")
-                        ) {
-                            Text(
-                                text = "Aa",
+                        ToolbarStyleToggleButton(
+                            label = "B",
+                            contentDesc = "Negrito",
+                            active = typingStyle.bold,
+                            style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp),
+                            onClick = { handleInlineStyleToggle("bold") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("toolbar_bold_button")
+                        )
+                        ToolbarStyleToggleButton(
+                            label = "I",
+                            contentDesc = "Itálico",
+                            active = typingStyle.italic,
+                            style = TextStyle(
+                                fontStyle = FontStyle.Italic,
                                 fontFamily = FontFamily.Serif,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AnoteColors.TextPrimary.copy(alpha = 0.85f)
+                                fontSize = 16.sp
+                            ),
+                            onClick = { handleInlineStyleToggle("italic") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("toolbar_italic_button")
+                        )
+                        ToolbarStyleToggleButton(
+                            label = "U",
+                            contentDesc = "Sublinhado",
+                            active = typingStyle.underline,
+                            style = TextStyle(
+                                textDecoration = TextDecoration.Underline,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 16.sp
+                            ),
+                            onClick = { handleInlineStyleToggle("underline") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("toolbar_underline_button")
+                        )
+                        ToolbarStyleToggleButton(
+                            label = "S",
+                            contentDesc = "Tachado",
+                            active = typingStyle.strikethrough,
+                            style = TextStyle(
+                                textDecoration = TextDecoration.LineThrough,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 16.sp
+                            ),
+                            onClick = { handleInlineStyleToggle("strikethrough") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("toolbar_strikethrough_button")
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { insertSnippetAtCaret("• ") }
+                                .testTag("toolbar_bullet_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                contentDescription = "Lista com marcadores",
+                                tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
-                        IconButton(
-                            onClick = {
-                                if (note.checklist.isNullOrEmpty()) {
-                                    onUpdateChecklist(listOf(ChecklistItem("item-${System.currentTimeMillis()}", "", false)))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { insertSnippetAtCaret("1. ") }
+                                .testTag("toolbar_numbered_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FormatListNumbered,
+                                contentDescription = "Lista numerada",
+                                tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { triggerInsertOrFocusChecklist() }
+                                .testTag("toolbar_checklist_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckBox,
+                                contentDescription = "Checklist",
+                                tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        val fontSizeStep = FONT_SIZES.indexOf(fontSizeSp).coerceAtLeast(0)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (fontSizeStep > 0) AnoteColors.AmberDark.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    val nextIdx = (fontSizeStep + 1) % FONT_SIZES.size
+                                    fontSizeSp = FONT_SIZES[nextIdx]
                                 }
-                            },
-                            modifier = Modifier.testTag("toolbar_checklist_button")
+                                .testTag("toolbar_font_size_button"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.CheckCircleOutline, contentDescription = "Checklist", tint = AnoteColors.TextPrimary.copy(alpha = 0.8f))
+                            Text(
+                                text = "A",
+                                fontFamily = FontFamily.Serif,
+                                fontSize = when (fontSizeStep) {
+                                    0 -> 16.sp
+                                    1 -> 18.sp
+                                    2 -> 21.sp
+                                    else -> 24.sp
+                                },
+                                fontWeight = FontWeight.Bold,
+                                color = if (fontSizeStep > 0) AnoteColors.AmberDark else AnoteColors.TextPrimary.copy(alpha = 0.88f)
+                            )
                         }
 
-                        IconButton(
-                            onClick = { openScannerWithPermission() },
-                            modifier = Modifier.testTag("toolbar_scanner_button")
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    colorHint = ""
+                                    showColorSheet = true
+                                }
+                                .testTag("toolbar_color_button"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.CameraAlt, contentDescription = "Câmera e Scanner", tint = AnoteColors.TextPrimary.copy(alpha = 0.8f))
+                            Icon(
+                                imageVector = Icons.Filled.Palette,
+                                contentDescription = "Cores da nota e do papel",
+                                tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
                         }
 
-                        IconButton(
-                            onClick = {
-                                colorHint = ""
-                                showColorSheet = true
-                            },
-                            modifier = Modifier.testTag("toolbar_color_button")
+                        Box(
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { isToolbarExpanded = false }
+                                .testTag("toolbar_collapse_button"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.Create, contentDescription = "Cor do texto e marca-texto", tint = AnoteColors.TextPrimary.copy(alpha = 0.8f))
-                        }
-
-                        IconButton(
-                            onClick = { isToolbarExpanded = false },
-                            modifier = Modifier.testTag("toolbar_collapse_button")
-                        ) {
-                            Icon(Icons.Filled.Close, contentDescription = "Ocultar barra", tint = AnoteColors.TextPrimary.copy(alpha = 0.55f))
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Ocultar barra",
+                                tint = AnoteColors.TextPrimary.copy(alpha = 0.55f),
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 } else {
@@ -850,11 +1062,7 @@ fun NoteEditorScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        IconButton(onClick = {
-                            if (note.checklist.isNullOrEmpty()) {
-                                onUpdateChecklist(listOf(ChecklistItem("item-${System.currentTimeMillis()}", "", false)))
-                            }
-                        }) {
+                        IconButton(onClick = { triggerInsertOrFocusChecklist() }) {
                             Icon(Icons.Filled.CheckBox, contentDescription = "Inserir checklist", tint = AnoteColors.AmberDark)
                         }
                         IconButton(onClick = { openScannerWithPermission() }) {
@@ -864,7 +1072,7 @@ fun NoteEditorScreen(
                             colorHint = ""
                             showColorSheet = true
                         }) {
-                            Icon(Icons.Filled.Create, contentDescription = "Cor do texto e marca-texto", tint = AnoteColors.AmberDark)
+                            Icon(Icons.Filled.Palette, contentDescription = "Cores da nota e do papel", tint = AnoteColors.AmberDark)
                         }
                         IconButton(onClick = onNewNote) {
                             Icon(Icons.Filled.EditNote, contentDescription = "Criar nova nota", tint = AnoteColors.AmberDark, modifier = Modifier.size(28.dp))
@@ -882,22 +1090,13 @@ fun NoteEditorScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            // Note Title
-            val titleDecorations = buildList {
-                if (isUnderline) add(TextDecoration.Underline)
-                if (isStrikethrough) add(TextDecoration.LineThrough)
-            }
-            val titleDec = when {
-                titleDecorations.isEmpty() -> null
-                titleDecorations.size == 1 -> titleDecorations.first()
-                else -> TextDecoration.combine(titleDecorations)
-            }
+            // Note Title (never altered by B/I/U/S body formatting buttons)
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (note.title.isEmpty()) {
                     Text(
                         text = "Título",
-                        fontSize = titleFontSize,
-                        fontWeight = titleFontWeight,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
                         color = AnoteColors.TextSecondary
                     )
                 }
@@ -905,10 +1104,10 @@ fun NoteEditorScreen(
                     value = note.title,
                     onValueChange = onUpdateTitle,
                     textStyle = TextStyle(
-                        fontSize = titleFontSize,
-                        fontWeight = titleFontWeight,
-                        fontStyle = if (isItalic) FontStyle.Italic else FontStyle.Normal,
-                        textDecoration = titleDec,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontStyle = FontStyle.Normal,
+                        textDecoration = null,
                         color = AnoteColors.TextPrimary
                     ),
                     cursorBrush = SolidColor(AnoteColors.AmberDark),
@@ -926,14 +1125,111 @@ fun NoteEditorScreen(
             )
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Interactive Checklist
+            val bodyLineHeight = if (showLines) 28.sp else (fontSizeSp * 1.45f).sp
+
+            // Body text BEFORE checklist (or the entire body when no checklist is present)
+            if (!hasChecklist || checklistSplitPos > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (hasChecklist) 28.dp else 360.dp)
+                        .then(
+                            if (showLines) {
+                                Modifier.drawBehind {
+                                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                                    val step = lineSpacingPx
+                                    if (step > 0f) {
+                                        var y = step
+                                        while (y < size.height) {
+                                            drawLine(
+                                                color = AnoteColors.Divider,
+                                                start = Offset(0f, y),
+                                                end = Offset(size.width, y),
+                                                strokeWidth = 1.dp.toPx()
+                                            )
+                                            y += step
+                                        }
+                                    }
+                                }
+                            } else Modifier
+                        )
+                ) {
+                    if (!hasChecklist && bodyFieldValue.text.isEmpty()) {
+                        Text(
+                            text = "Comece a digitar...",
+                            fontSize = fontSizeSp.sp,
+                            lineHeight = bodyLineHeight,
+                            color = AnoteColors.TextSecondary
+                        )
+                    }
+                    BasicTextField(
+                        value = bodyFieldValue,
+                        onValueChange = { incoming ->
+                            val oldText = bodyFieldValue.text
+                            val newText = incoming.text
+                            if (newText == oldText) {
+                                val selectionChanged = incoming.selection != bodyFieldValue.selection
+                                bodyFieldValue = incoming.copy(annotatedString = bodyFieldValue.annotatedString)
+                                if (selectionChanged) {
+                                    typingStyle = RichTextSpans.stylesAt(
+                                        spans = beforeBodySpans,
+                                        plain = newText,
+                                        selStart = incoming.selection.min,
+                                        selEnd = incoming.selection.max
+                                    )
+                                }
+                                return@BasicTextField
+                            }
+
+                            val listResult = applyListEnterContinuation(oldText, newText, incoming.selection.start)
+                            if (listResult != null) {
+                                val (finalText, finalCursor) = listResult
+                                commitBeforeEdit(finalText, TextRange(finalCursor), "discrete")
+                            } else {
+                                commitBeforeEdit(newText, incoming.selection, "typing")
+                            }
+                        },
+                        textStyle = TextStyle(
+                            fontSize = fontSizeSp.sp,
+                            lineHeight = bodyLineHeight,
+                            fontWeight = FontWeight.Normal,
+                            fontStyle = FontStyle.Normal,
+                            textDecoration = null,
+                            color = AnoteColors.TextPrimary
+                        ),
+                        cursorBrush = SolidColor(AnoteColors.AmberDark),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = if (hasChecklist) 28.dp else 360.dp)
+                            .onFocusChanged { state ->
+                                isBodyFocused = state.isFocused
+                                if (state.isFocused) activeBodySlot = "before"
+                            }
+                            .testTag("editor_body_input")
+                    )
+                }
+                if (hasChecklist) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
+
+            // Interactive Checklist (positioned at the blinking cursor, or below existing text by default)
             val checklist = note.checklist
             if (!checklist.isNullOrEmpty()) {
+                LaunchedEffect(shouldFocusFirstChecklistItem, checklist.size) {
+                    if (shouldFocusFirstChecklistItem) {
+                        shouldFocusFirstChecklistItem = false
+                        runCatching { firstChecklistItemFocus.requestFocus() }
+                    }
+                }
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                        .testTag("checklist_section"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    checklist.forEach { item ->
+                    checklist.forEachIndexed { index, item ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -950,16 +1246,17 @@ fun NoteEditorScreen(
                                         shape = CircleShape
                                     )
                                     .clickable {
-                                        if (autoSortChecklist == null) {
-                                            showAutoSortAlert = true
-                                        }
                                         val toggled = checklist.map {
                                             if (it.id == item.id) it.copy(checked = !it.checked) else it
                                         }
-                                        val finalChecklist = if (autoSortChecklist == true) {
+                                        val finalChecklist = if (!item.checked) {
+                                            toggled.filter { !it.checked } +
+                                                toggled.filter { it.checked && it.id != item.id } +
+                                                toggled.filter { it.id == item.id }
+                                        } else {
                                             toggled.filter { !it.checked } + toggled.filter { it.checked }
-                                        } else toggled
-                                        onUpdateChecklist(finalChecklist)
+                                        }
+                                        onUpdateChecklist(finalChecklist, checklistSplitPos)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -978,7 +1275,7 @@ fun NoteEditorScreen(
                                         val updated = checklist.map {
                                             if (it.id == item.id) it.copy(text = next) else it
                                         }
-                                        onUpdateChecklist(updated)
+                                        onUpdateChecklist(updated, checklistSplitPos)
                                     },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -991,7 +1288,13 @@ fun NoteEditorScreen(
                                         textDecoration = if (item.checked) TextDecoration.LineThrough else null
                                     ),
                                     cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (index == 0) Modifier.focusRequester(firstChecklistItemFocus)
+                                            else Modifier
+                                        )
+                                        .testTag("checklist_item_input_$index")
                                 )
                             }
 
@@ -1002,7 +1305,7 @@ fun NoteEditorScreen(
                                 modifier = Modifier
                                     .clickable {
                                         val remaining = checklist.filter { it.id != item.id }
-                                        onUpdateChecklist(remaining.takeIf { it.isNotEmpty() })
+                                        onUpdateChecklist(remaining.takeIf { it.isNotEmpty() }, null)
                                     }
                                     .padding(horizontal = 6.dp)
                             )
@@ -1041,7 +1344,11 @@ fun NoteEditorScreen(
                                             text = trimmed,
                                             checked = false
                                         )
-                                        onUpdateChecklist(checklist + newItem)
+                                        val updated = checklist + newItem
+                                        onUpdateChecklist(
+                                            updated.filter { !it.checked } + updated.filter { it.checked },
+                                            checklistSplitPos
+                                        )
                                         newChecklistText = ""
                                     }
                                 }),
@@ -1053,6 +1360,79 @@ fun NoteEditorScreen(
                             )
                         }
                     }
+                }
+
+                // Body text BELOW checklist (remaining text when checklist was inserted at top/middle, or typing below checklist)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 240.dp)
+                        .then(
+                            if (showLines) {
+                                Modifier.drawBehind {
+                                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                                    val step = lineSpacingPx
+                                    if (step > 0f) {
+                                        var y = step
+                                        while (y < size.height) {
+                                            drawLine(
+                                                color = AnoteColors.Divider,
+                                                start = Offset(0f, y),
+                                                end = Offset(size.width, y),
+                                                strokeWidth = 1.dp.toPx()
+                                            )
+                                            y += step
+                                        }
+                                    }
+                                }
+                            } else Modifier
+                        )
+                ) {
+                    BasicTextField(
+                        value = afterFieldValue,
+                        onValueChange = { incoming ->
+                            val oldText = afterFieldValue.text
+                            val newText = incoming.text
+                            if (newText == oldText) {
+                                val selectionChanged = incoming.selection != afterFieldValue.selection
+                                afterFieldValue = incoming.copy(annotatedString = afterFieldValue.annotatedString)
+                                if (selectionChanged) {
+                                    typingStyle = RichTextSpans.stylesAt(
+                                        spans = afterBodySpans,
+                                        plain = newText,
+                                        selStart = incoming.selection.min,
+                                        selEnd = incoming.selection.max
+                                    )
+                                }
+                                return@BasicTextField
+                            }
+
+                            val listResult = applyListEnterContinuation(oldText, newText, incoming.selection.start)
+                            if (listResult != null) {
+                                val (finalText, finalCursor) = listResult
+                                commitAfterEdit(finalText, TextRange(finalCursor), "discrete")
+                            } else {
+                                commitAfterEdit(newText, incoming.selection, "typing")
+                            }
+                        },
+                        textStyle = TextStyle(
+                            fontSize = fontSizeSp.sp,
+                            lineHeight = bodyLineHeight,
+                            fontWeight = FontWeight.Normal,
+                            fontStyle = FontStyle.Normal,
+                            textDecoration = null,
+                            color = AnoteColors.TextPrimary
+                        ),
+                        cursorBrush = SolidColor(AnoteColors.AmberDark),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 240.dp)
+                            .onFocusChanged { state ->
+                                isAfterBodyFocused = state.isFocused
+                                if (state.isFocused) activeBodySlot = "after"
+                            }
+                            .testTag(if (checklistSplitPos == 0) "editor_body_input" else "editor_body_after_input")
+                    )
                 }
             }
 
@@ -1131,139 +1511,7 @@ fun NoteEditorScreen(
                     }
                 }
             }
-
-            // Rich Body Editor with optional ruled lines
-            val bodyLineHeight = if (showLines) 28.sp else (fontSizeSp * 1.45f).sp
-            val bodyDecorations = buildList {
-                if (isUnderline) add(TextDecoration.Underline)
-                if (isStrikethrough) add(TextDecoration.LineThrough)
-            }
-            val bodyDec = when {
-                bodyDecorations.isEmpty() -> null
-                bodyDecorations.size == 1 -> bodyDecorations.first()
-                else -> TextDecoration.combine(bodyDecorations)
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 360.dp)
-                    .then(
-                        if (showLines) {
-                            Modifier.drawBehind {
-                                if (size.width <= 0f || size.height <= 0f) return@drawBehind
-                                val step = lineSpacingPx
-                                if (step > 0f) {
-                                    var y = step
-                                    while (y < size.height) {
-                                        drawLine(
-                                            color = AnoteColors.Divider,
-                                            start = Offset(0f, y),
-                                            end = Offset(size.width, y),
-                                            strokeWidth = 1.dp.toPx()
-                                        )
-                                        y += step
-                                    }
-                                }
-                            }
-                        } else Modifier
-                    )
-            ) {
-                if (bodyFieldValue.text.isEmpty()) {
-                    Text(
-                        text = "Comece a digitar...",
-                        fontSize = fontSizeSp.sp,
-                        lineHeight = bodyLineHeight,
-                        color = AnoteColors.TextSecondary
-                    )
-                }
-                BasicTextField(
-                    value = bodyFieldValue,
-                    onValueChange = { incoming ->
-                        val oldText = bodyFieldValue.text
-                        val newText = incoming.text
-                        if (newText == oldText) {
-                            // Selection or cursor movement only
-                            bodyFieldValue = incoming.copy(annotatedString = bodyFieldValue.annotatedString)
-                            return@BasicTextField
-                        }
-
-                        // Check list continuation on Enter
-                        val listResult = applyListEnterContinuation(oldText, newText, incoming.selection.start)
-                        if (listResult != null) {
-                            val (finalText, finalCursor) = listResult
-                            val nextSpans = RichTextSpans.reconcileEditedText(oldText, note.bodySpans, finalText)
-                            bodyFieldValue = TextFieldValue(
-                                annotatedString = RichTextSpans.toAnnotatedString(
-                                    finalText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
-                                ),
-                                selection = TextRange(finalCursor)
-                            )
-                            onUpdateBodyAndSpans(finalText, nextSpans, "discrete")
-                        } else {
-                            val nextSpans = RichTextSpans.reconcileEditedText(oldText, note.bodySpans, newText)
-                            bodyFieldValue = TextFieldValue(
-                                annotatedString = RichTextSpans.toAnnotatedString(
-                                    newText, nextSpans, isBold, isItalic, isUnderline, isStrikethrough, defaultTextColor = defaultTextColor
-                                ),
-                                selection = incoming.selection
-                            )
-                            onUpdateBodyAndSpans(newText, nextSpans, "typing")
-                        }
-                    },
-                    textStyle = TextStyle(
-                        fontSize = fontSizeSp.sp,
-                        lineHeight = bodyLineHeight,
-                        fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal,
-                        fontStyle = if (isItalic) FontStyle.Italic else FontStyle.Normal,
-                        textDecoration = bodyDec,
-                        color = AnoteColors.TextPrimary
-                    ),
-                    cursorBrush = SolidColor(AnoteColors.AmberDark),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 360.dp)
-                        .testTag("editor_body_input")
-                )
-            }
         }
-    }
-
-    // Formatting Bottom Sheet
-    if (showFormattingSheet) {
-        TextFormatSheet(
-            currentHierarchy = hierarchy,
-            isBold = isBold,
-            isItalic = isItalic,
-            isUnderline = isUnderline,
-            isStrikethrough = isStrikethrough,
-            onSelectHierarchy = { h -> onUpdateFormat(format.copy(hierarchy = h.key)) },
-            onToggleBold = { onUpdateFormat(format.copy(bold = !isBold)) },
-            onToggleItalic = { onUpdateFormat(format.copy(italic = !isItalic)) },
-            onToggleUnderline = { onUpdateFormat(format.copy(underline = !isUnderline)) },
-            onToggleStrikethrough = { onUpdateFormat(format.copy(strikethrough = !isStrikethrough)) },
-            onInsertBulletList = {
-                insertSnippetAtCaret("• ")
-                showFormattingSheet = false
-            },
-            onInsertDashList = {
-                insertSnippetAtCaret("— ")
-                showFormattingSheet = false
-            },
-            onInsertNumberedList = {
-                insertSnippetAtCaret("1. ")
-                showFormattingSheet = false
-            },
-            onOutdent = {
-                indentCurrentLine(addSpaces = false)
-                showFormattingSheet = false
-            },
-            onIndent = {
-                indentCurrentLine(addSpaces = true)
-                showFormattingSheet = false
-            },
-            onDismiss = { showFormattingSheet = false }
-        )
     }
 
     // Color & Highlight Sheet
@@ -1278,7 +1526,7 @@ fun NoteEditorScreen(
             },
             onPick = { kind, hex ->
                 colorHint = ""
-                val text = bodyFieldValue.text
+                val text = note.body
                 if (colorScope == "all") {
                     val src = if (!note.bodySpans.isNullOrEmpty()) note.bodySpans
                     else if (text.isNotEmpty()) listOf(BodySpan(text)) else emptyList()
@@ -1288,32 +1536,34 @@ fun NoteEditorScreen(
                         val updated = src.map { s ->
                             if (kind == "color") s.copy(color = hex) else s.copy(bg = hex)
                         }
-                        onUpdateBodyAndSpans(text, RichTextSpans.mergeSpans(updated), "discrete")
+                        onUpdateBodyAndSpans(text, RichTextSpans.mergeSpans(updated), "discrete", null)
                         showColorSheet = false
                     }
                 } else {
-                    val selStart = bodyFieldValue.selection.min
-                    val selEnd = bodyFieldValue.selection.max
+                    val (selStart, selEnd) = activeFullSelection()
                     if (selEnd <= selStart) {
                         colorHint = "Selecione um trecho no texto e toque na cor."
                     } else {
                         val styled = RichTextSpans.styleRange(
                             note.bodySpans, text, selStart, selEnd, kind, hex
                         )
-                        onUpdateBodyAndSpans(text, styled, "discrete")
+                        onUpdateBodyAndSpans(text, styled, "discrete", null)
                         showColorSheet = false
                     }
                 }
             },
             onClear = {
                 colorHint = ""
-                val text = bodyFieldValue.text
+                val text = note.body
                 if (colorScope == "all") {
-                    onUpdateBodyAndSpans(text, null, "discrete")
+                    val clearedAll = note.bodySpans
+                        ?.map { it.copy(color = null, bg = null) }
+                        ?.let { RichTextSpans.mergeSpans(it) }
+                        ?.takeIf { list -> list.any { it.hasAnyStyle() } }
+                    onUpdateBodyAndSpans(text, clearedAll, "discrete", null)
                     showColorSheet = false
                 } else {
-                    val selStart = bodyFieldValue.selection.min
-                    val selEnd = bodyFieldValue.selection.max
+                    val (selStart, selEnd) = activeFullSelection()
                     if (selEnd <= selStart) {
                         colorHint = "Selecione um trecho no texto para limpar."
                     } else {
@@ -1323,8 +1573,8 @@ fun NoteEditorScreen(
                         val cleared = RichTextSpans.styleRange(
                             noColor, text, selStart, selEnd, "bg", null
                         )
-                        val hasStyles = cleared?.any { it.color != null || it.bg != null } == true
-                        onUpdateBodyAndSpans(text, if (hasStyles) cleared else null, "discrete")
+                        val hasStyles = cleared?.any { it.hasAnyStyle() } == true
+                        onUpdateBodyAndSpans(text, if (hasStyles) cleared else null, "discrete", null)
                         showColorSheet = false
                     }
                 }
@@ -1450,28 +1700,6 @@ fun NoteEditorScreen(
         )
     }
 
-    // Auto-sort checklist alert
-    if (showAutoSortAlert) {
-        AppleConfirmDialog(
-            title = "Ativar Ordenação Automática?",
-            message = "Deseja mover os itens marcados automaticamente para o final das suas listas?",
-            confirmText = "Ativar Ordenação",
-            cancelText = "Agora Não",
-            destructive = false,
-            onConfirm = {
-                showAutoSortAlert = false
-                onSetAutoSortChecklist(true)
-                note.checklist?.let { list ->
-                    onUpdateChecklist(list.filter { !it.checked } + list.filter { it.checked })
-                }
-            },
-            onCancel = {
-                showAutoSortAlert = false
-                onSetAutoSortChecklist(false)
-            }
-        )
-    }
-
     // Move Note Modal
     if (showMoveModal) {
         Dialog(onDismissRequest = { showMoveModal = false }) {
@@ -1516,5 +1744,32 @@ fun NoteEditorScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToolbarStyleToggleButton(
+    label: String,
+    contentDesc: String,
+    active: Boolean,
+    style: TextStyle,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) AnoteColors.AmberDark else Color.Transparent)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = contentDesc },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = style.copy(
+                color = if (active) Color.White else AnoteColors.TextPrimary.copy(alpha = 0.85f)
+            )
+        )
     }
 }

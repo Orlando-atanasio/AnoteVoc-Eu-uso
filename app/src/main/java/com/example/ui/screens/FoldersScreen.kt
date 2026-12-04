@@ -46,6 +46,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -69,8 +70,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -149,12 +148,13 @@ fun FoldersScreen(
     isDrawerOpen: Boolean,
     isDarkMode: Boolean = false,
     trashCount: Int,
-    autoSortChecklist: Boolean?,
     pendingRestore: ParsedBackup?,
     getFolderNoteCount: (String) -> Int,
     getSearchResults: (String) -> List<Note>,
     getFolderSearchResults: (String) -> List<Folder> = { emptyList() },
     onSelectFolder: (String) -> Unit,
+    onCloseDrawer: () -> Unit = {},
+    onFolderDragChange: (Boolean) -> Unit = {},
     onOpenNote: (Note) -> Unit,
     onNewNote: () -> Unit,
     onCreateFolder: (String) -> Unit,
@@ -162,7 +162,6 @@ fun FoldersScreen(
     onMoveFolder: (Int, Int) -> Unit,
     onDeleteFolder: (String) -> Unit,
     onSetDarkMode: (Boolean) -> Unit = {},
-    onSetAutoSortChecklist: (Boolean) -> Unit,
     onSaveBackup: (name: String, folder: String) -> Unit,
     onShareBackup: (name: String) -> Unit,
     onPickRestoreFile: (android.net.Uri) -> Unit,
@@ -304,6 +303,10 @@ fun FoldersScreen(
         }
     }
 
+    LaunchedEffect(draggedFolderId) {
+        onFolderDragChange(draggedFolderId != null)
+    }
+
     LaunchedEffect(isDrawerOpen) {
         if (!isDrawerOpen) {
             isSearchOpen = false
@@ -313,6 +316,7 @@ fun FoldersScreen(
             dragStartCustomIndex = -1
             dragTranslationY = 0f
             dragOrderedCustomFolders = null
+            onFolderDragChange(false)
         }
     }
 
@@ -332,70 +336,80 @@ fun FoldersScreen(
                     .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Official App Logo (prominent hero badge)
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .shadow(4.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .border(1.5.dp, AnoteColors.Amber, CircleShape)
-                        .padding(2.dp)
-                        .testTag("header_brand_logo"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.brand_logo),
-                        contentDescription = stringResource(R.string.app_logo_desc),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(10.dp))
-
-                Column(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("header_brand_tagline")
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onCloseDrawer)
+                        .padding(vertical = 2.dp, horizontal = 2.dp)
+                        .testTag("drawer_header_collapse")
                 ) {
-                    val titlePrefix = stringResource(R.string.header_brand_title_prefix)
-                    val titleAccent = stringResource(R.string.header_brand_title_accent)
-                    Text(
-                        text = buildAnnotatedString {
-                            withStyle(
-                                SpanStyle(
-                                    color = AnoteColors.TextPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            ) {
-                                append(titlePrefix)
-                            }
-                            withStyle(
-                                SpanStyle(
-                                    color = AnoteColors.AmberDark,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            ) {
-                                append(titleAccent)
-                            }
-                        },
-                        fontSize = 24.sp,
-                        lineHeight = 27.sp,
-                        letterSpacing = (-0.4).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.header_brand_subtitle),
-                        fontSize = 13.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = AnoteColors.TextSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    // Official App Logo (prominent hero badge)
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .shadow(4.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(1.5.dp, AnoteColors.Amber, CircleShape)
+                            .padding(2.dp)
+                            .testTag("header_brand_logo"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.brand_logo),
+                            contentDescription = stringResource(R.string.app_logo_desc),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("header_brand_tagline")
+                    ) {
+                        val titlePrefix = stringResource(R.string.header_brand_title_prefix)
+                        val titleAccent = stringResource(R.string.header_brand_title_accent)
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(
+                                    SpanStyle(
+                                        color = AnoteColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                ) {
+                                    append(titlePrefix)
+                                }
+                                withStyle(
+                                    SpanStyle(
+                                        color = AnoteColors.AmberDark,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                ) {
+                                    append(titleAccent)
+                                }
+                            },
+                            fontSize = 24.sp,
+                            lineHeight = 27.sp,
+                            letterSpacing = (-0.4).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.header_brand_subtitle),
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = AnoteColors.TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(4.dp))
@@ -881,7 +895,7 @@ fun FoldersScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
+                            .padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -892,6 +906,28 @@ fun FoldersScreen(
                             color = AnoteColors.TextSecondary,
                             letterSpacing = 0.8.sp
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(onClick = onCloseDrawer)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("folders_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Recolher pastas",
+                                tint = AnoteColors.AmberDark,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Recolher",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AnoteColors.AmberDark
+                            )
+                        }
                     }
                 }
 
@@ -1280,14 +1316,12 @@ fun FoldersScreen(
     if (showSettings) {
         SettingsSheet(
             isDarkMode = isDarkMode,
-            autoSortChecklist = autoSortChecklist == true,
             onDismiss = { showSettings = false },
             onSelectDarkMode = onSetDarkMode,
             onOpenBackup = {
                 showSettings = false
                 showBackupSheet = true
-            },
-            onToggleAutoSortChecklist = onSetAutoSortChecklist
+            }
         )
     }
 
@@ -1534,11 +1568,9 @@ private fun NewFolderSheet(
 @Composable
 private fun SettingsSheet(
     isDarkMode: Boolean,
-    autoSortChecklist: Boolean,
     onDismiss: () -> Unit,
     onSelectDarkMode: (Boolean) -> Unit,
-    onOpenBackup: () -> Unit,
-    onToggleAutoSortChecklist: (Boolean) -> Unit
+    onOpenBackup: () -> Unit
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1703,37 +1735,6 @@ private fun SettingsSheet(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
                                 tint = AnoteColors.TextTertiary
-                            )
-                        }
-
-                        HorizontalDivider(color = AnoteColors.Divider, modifier = Modifier.padding(start = 16.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    "Ordenar itens marcados",
-                                    fontSize = 17.sp,
-                                    color = AnoteColors.TextPrimary
-                                )
-                                Text(
-                                    "Mover itens concluídos para o final da checklist",
-                                    fontSize = 12.sp,
-                                    color = AnoteColors.TextSecondary
-                                )
-                            }
-                            Switch(
-                                checked = autoSortChecklist,
-                                onCheckedChange = onToggleAutoSortChecklist,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = AnoteColors.AmberDark
-                                ),
-                                modifier = Modifier.testTag("settings_autosort_switch")
                             )
                         }
                     }

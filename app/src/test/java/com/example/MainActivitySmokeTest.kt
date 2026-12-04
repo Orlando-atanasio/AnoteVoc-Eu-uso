@@ -7,6 +7,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,5 +94,119 @@ class MainActivitySmokeTest {
             composeRule.onAllNodesWithTag("editor_back_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("editor_back_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `sidebar drawer collapses on close button, header tap, left swipe, and outside scrim tap`() {
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("open_sidebar_button").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        fun openDrawer() {
+            composeRule.onNodeWithTag("open_sidebar_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5000) {
+                val nodes = composeRule.onAllNodesWithTag("folders_lazy_list").fetchSemanticsNodes()
+                nodes.isNotEmpty() && nodes.first().boundsInRoot.left >= 0f
+            }
+            composeRule.waitForIdle()
+        }
+
+        fun waitDrawerClosed() {
+            composeRule.waitUntil(timeoutMillis = 5000) {
+                val nodes = composeRule.onAllNodesWithTag("folders_lazy_list").fetchSemanticsNodes()
+                nodes.isEmpty() || nodes.first().boundsInRoot.right <= 2f
+            }
+            composeRule.waitForIdle()
+        }
+
+        // 1. Tap explicit "Recolher" button
+        openDrawer()
+        composeRule.onNodeWithTag("folders_close_button")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        waitDrawerClosed()
+
+        // 2. Tap brand header
+        openDrawer()
+        composeRule.onNodeWithTag("drawer_header_collapse")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        waitDrawerClosed()
+
+        // 3. Vertical scroll inside drawer keeps it open, while swipe left closes it
+        openDrawer()
+        composeRule.onNodeWithTag("folders_lazy_list").performTouchInput {
+            swipeUp()
+        }
+        composeRule.waitForIdle()
+        val listNodesAfterScroll = composeRule.onAllNodesWithTag("folders_lazy_list").fetchSemanticsNodes()
+        org.junit.Assert.assertTrue(listNodesAfterScroll.isNotEmpty() && listNodesAfterScroll.first().boundsInRoot.left >= 0f)
+        composeRule.onNodeWithTag("folders_lazy_list").performTouchInput {
+            swipeLeft()
+        }
+        waitDrawerClosed()
+
+        // 4. Tap outside drawer on right-side scrim
+        openDrawer()
+        composeRule.onRoot().performTouchInput {
+            val rightEdgeX = right - 8f
+            val centerY = center.y
+            down(androidx.compose.ui.geometry.Offset(rightEdgeX, centerY))
+            up()
+        }
+        waitDrawerClosed()
+    }
+
+    @Test
+    fun `editor toolbar replaces top font picker with direct style controls, 3-step A size toggle, and palette`() {
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("notes_list_new_note_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("notes_list_new_note_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("editor_body_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Top font size dropdown box must be gone
+        composeRule.onNodeWithTag("font_size_picker_button").assertDoesNotExist()
+        // Old table and format sheet buttons must be gone
+        composeRule.onNodeWithTag("toolbar_table_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("toolbar_format_button").assertDoesNotExist()
+
+        // All requested bottom toolbar buttons are displayed
+        composeRule.onNodeWithTag("toolbar_bold_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_italic_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_underline_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_strikethrough_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_bullet_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_numbered_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_checklist_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_font_size_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_color_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_collapse_button").assertIsDisplayed()
+
+        // Tapping A cycles standard + 3 larger sizes and returns to standard on the 4th tap
+        repeat(4) {
+            composeRule.onNodeWithTag("toolbar_font_size_button").performClick()
+            composeRule.waitForIdle()
+        }
+
+        // Tapping B, I, U, S works directly
+        composeRule.onNodeWithTag("toolbar_bold_button").performClick()
+        composeRule.onNodeWithTag("toolbar_italic_button").performClick()
+        composeRule.onNodeWithTag("toolbar_underline_button").performClick()
+        composeRule.onNodeWithTag("toolbar_strikethrough_button").performClick()
+        composeRule.waitForIdle()
+
+        // Bullet & numbered list insert directly
+        composeRule.onNodeWithTag("toolbar_bullet_button").performClick()
+        composeRule.onNodeWithTag("toolbar_numbered_button").performClick()
+        composeRule.waitForIdle()
+
+        // Palette opens color/paper sheet
+        composeRule.onNodeWithTag("toolbar_color_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("editor_body_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
     }
 }

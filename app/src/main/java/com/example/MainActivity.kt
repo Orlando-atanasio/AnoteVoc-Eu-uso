@@ -7,14 +7,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,24 +30,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -121,7 +130,6 @@ fun AnoteVoceRoot(
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedNoteIds by viewModel.selectedNoteIds.collectAsStateWithLifecycle()
     val hasUnlockedNotes by viewModel.hasUnlockedNotes.collectAsStateWithLifecycle()
-    val autoSortChecklist by viewModel.autoSortChecklist.collectAsStateWithLifecycle()
     val isGalleryView by viewModel.isGalleryView.collectAsStateWithLifecycle()
     val pendingLockedNote by viewModel.pendingLockedNote.collectAsStateWithLifecycle()
     val unlockError by viewModel.unlockError.collectAsStateWithLifecycle()
@@ -133,7 +141,8 @@ fun AnoteVoceRoot(
     val editorRevision by viewModel.editorRevision.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerState = remember { AnoteDrawerState(initialOpen = false) }
+    var isDraggingFolder by remember { mutableStateOf(false) }
 
     // Auto-clear toast after 2.6 seconds
     LaunchedEffect(toastMessage) {
@@ -175,106 +184,87 @@ fun AnoteVoceRoot(
     Box(modifier = Modifier.fillMaxSize().background(AnoteColors.BgGrouped)) {
         when (viewMode) {
             ViewMode.NOTES_LIST -> {
-                ModalNavigationDrawer(
+                AnoteSideDrawer(
                     drawerState = drawerState,
-                    gesturesEnabled = !isSelectionMode && drawerState.targetValue == DrawerValue.Closed,
-                    scrimColor = Color.Black.copy(alpha = 0.28f),
+                    gesturesEnabled = !isSelectionMode && !isDraggingFolder,
                     drawerContent = {
-                        ModalDrawerSheet(
-                            drawerContainerColor = AnoteColors.BgGrouped,
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            modifier = Modifier
-                                .fillMaxWidth(0.90f)
-                                .widthIn(max = 380.dp)
-                        ) {
-                            FoldersScreen(
-                                folders = folders,
-                                activeFolderId = currentFolderId,
-                                isDrawerOpen = drawerState.isOpen,
-                                isDarkMode = isDarkMode,
-                                trashCount = viewModel.getFolderNoteCount("trash"),
-                                autoSortChecklist = autoSortChecklist,
-                                pendingRestore = pendingRestore,
-                                getFolderNoteCount = { fid -> viewModel.getFolderNoteCount(fid) },
-                                getSearchResults = { q -> viewModel.getFilteredNotes("all", q) },
-                                getFolderSearchResults = { q -> viewModel.getMatchingFolders(q) },
-                                onSelectFolder = { fid ->
-                                    viewModel.goToFolder(fid)
-                                    scope.launch { drawerState.close() }
-                                },
-                                onOpenNote = { note ->
-                                    scope.launch { drawerState.close() }
-                                    viewModel.openNote(note)
-                                },
-                                onNewNote = {
-                                    scope.launch { drawerState.close() }
-                                    viewModel.createNewNote(currentFolderId)
-                                },
-                                onCreateFolder = { name -> viewModel.createFolder(name) },
-                                onRenameFolder = { id, name -> viewModel.renameFolder(id, name) },
-                                onMoveFolder = { from, to -> viewModel.moveFolder(from, to) },
-                                onDeleteFolder = { id -> viewModel.deleteFolder(id) },
-                                onSetDarkMode = { enabled -> viewModel.setDarkMode(enabled) },
-                                onSetAutoSortChecklist = { enabled -> viewModel.setAutoSortChecklist(enabled) },
-                                onSaveBackup = { name, folder -> viewModel.saveBackupToDevice(name, folder) },
-                                onShareBackup = { name ->
-                                    viewModel.createShareBackupIntent(name) { intent ->
-                                        if (intent != null) {
-                                            context.startActivity(intent)
-                                        } else {
-                                            viewModel.showToast("Não foi possível compartilhar o backup.")
-                                        }
+                        FoldersScreen(
+                            folders = folders,
+                            activeFolderId = currentFolderId,
+                            isDrawerOpen = drawerState.isOpen,
+                            isDarkMode = isDarkMode,
+                            trashCount = viewModel.getFolderNoteCount("trash"),
+                            pendingRestore = pendingRestore,
+                            getFolderNoteCount = { fid -> viewModel.getFolderNoteCount(fid) },
+                            getSearchResults = { q -> viewModel.getFilteredNotes("all", q) },
+                            getFolderSearchResults = { q -> viewModel.getMatchingFolders(q) },
+                            onSelectFolder = { fid ->
+                                viewModel.goToFolder(fid)
+                                scope.launch { drawerState.close() }
+                            },
+                            onCloseDrawer = {
+                                scope.launch { drawerState.close() }
+                            },
+                            onFolderDragChange = { dragging ->
+                                isDraggingFolder = dragging
+                            },
+                            onOpenNote = { note ->
+                                scope.launch { drawerState.close() }
+                                viewModel.openNote(note)
+                            },
+                            onNewNote = {
+                                scope.launch { drawerState.close() }
+                                viewModel.createNewNote(currentFolderId)
+                            },
+                            onCreateFolder = { name -> viewModel.createFolder(name) },
+                            onRenameFolder = { id, name -> viewModel.renameFolder(id, name) },
+                            onMoveFolder = { from, to -> viewModel.moveFolder(from, to) },
+                            onDeleteFolder = { id -> viewModel.deleteFolder(id) },
+                            onSetDarkMode = { enabled -> viewModel.setDarkMode(enabled) },
+                            onSaveBackup = { name, folder -> viewModel.saveBackupToDevice(name, folder) },
+                            onShareBackup = { name ->
+                                viewModel.createShareBackupIntent(name) { intent ->
+                                    if (intent != null) {
+                                        context.startActivity(intent)
+                                    } else {
+                                        viewModel.showToast("Não foi possível compartilhar o backup.")
                                     }
-                                },
-                                onPickRestoreFile = { uri -> viewModel.parseBackupUri(uri) },
-                                onConfirmRestore = { viewModel.confirmRestoreBackup() },
-                                onCancelRestore = { viewModel.cancelRestoreBackup() }
-                            )
-                        }
+                                }
+                            },
+                            onPickRestoreFile = { uri -> viewModel.parseBackupUri(uri) },
+                            onConfirmRestore = { viewModel.confirmRestoreBackup() },
+                            onCancelRestore = { viewModel.cancelRestoreBackup() }
+                        )
                     }
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        NotesListScreen(
-                            currentFolder = currentFolder,
-                            notes = filteredNotes,
-                            folders = folders,
-                            matchingFolders = matchingFolders,
-                            searchQuery = searchQuery,
-                            isSelectionMode = isSelectionMode,
-                            selectedNoteIds = selectedNoteIds,
-                            hasUnlockedNotes = hasUnlockedNotes,
-                            isTrash = isTrash,
-                            isGalleryView = isGalleryView,
-                            onToggleViewMode = { viewModel.setGalleryView(!isGalleryView) },
-                            onSearchChange = { viewModel.setSearchQuery(it) },
-                            onSelectFolder = { fid -> viewModel.goToFolder(fid) },
-                            onSetSelectionMode = { viewModel.setSelectionMode(it) },
-                            onToggleSelectNote = { viewModel.toggleSelectNote(it) },
-                            onSelectAll = { visibleIds -> viewModel.toggleSelectAll(visibleIds) },
-                            onOpenSidebar = { scope.launch { drawerState.open() } },
-                            onOpenNote = { note -> viewModel.openNote(note) },
-                            onNewNote = { viewModel.createNewNote(currentFolderId) },
-                            onTogglePin = { id -> viewModel.togglePin(id) },
-                            onDeleteSelected = { visibleIds -> viewModel.deleteSelectedNotes(visibleIds) },
-                            onMoveSelected = { target, visibleIds -> viewModel.moveSelectedNotes(target, visibleIds) },
-                            onLockAll = { viewModel.lockAllNotes() },
-                            onRestoreNote = { id -> viewModel.restoreNote(id) },
-                            onPurgeNote = { id -> viewModel.purgeNote(id) },
-                            onPurgeTrash = { viewModel.purgeTrash() }
-                        )
-
-                        if (drawerState.isOpen) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = { scope.launch { drawerState.close() } }
-                                    )
-                            )
-                        }
-                    }
+                    NotesListScreen(
+                        currentFolder = currentFolder,
+                        notes = filteredNotes,
+                        folders = folders,
+                        matchingFolders = matchingFolders,
+                        searchQuery = searchQuery,
+                        isSelectionMode = isSelectionMode,
+                        selectedNoteIds = selectedNoteIds,
+                        hasUnlockedNotes = hasUnlockedNotes,
+                        isTrash = isTrash,
+                        isGalleryView = isGalleryView,
+                        onToggleViewMode = { viewModel.setGalleryView(!isGalleryView) },
+                        onSearchChange = { viewModel.setSearchQuery(it) },
+                        onSelectFolder = { fid -> viewModel.goToFolder(fid) },
+                        onSetSelectionMode = { viewModel.setSelectionMode(it) },
+                        onToggleSelectNote = { viewModel.toggleSelectNote(it) },
+                        onSelectAll = { visibleIds -> viewModel.toggleSelectAll(visibleIds) },
+                        onOpenSidebar = { scope.launch { drawerState.open() } },
+                        onOpenNote = { note -> viewModel.openNote(note) },
+                        onNewNote = { viewModel.createNewNote(currentFolderId) },
+                        onTogglePin = { id -> viewModel.togglePin(id) },
+                        onDeleteSelected = { visibleIds -> viewModel.deleteSelectedNotes(visibleIds) },
+                        onMoveSelected = { target, visibleIds -> viewModel.moveSelectedNotes(target, visibleIds) },
+                        onLockAll = { viewModel.lockAllNotes() },
+                        onRestoreNote = { id -> viewModel.restoreNote(id) },
+                        onPurgeNote = { id -> viewModel.purgeNote(id) },
+                        onPurgeTrash = { viewModel.purgeTrash() }
+                    )
                 }
             }
 
@@ -288,19 +278,20 @@ fun AnoteVoceRoot(
                         note = activeNote,
                         folderName = currentFolder.name,
                         movableFolders = movableFolders,
-                        autoSortChecklist = autoSortChecklist,
                         canUndo = canUndo,
                         canRedo = canRedo,
                         editorRevision = editorRevision,
                         onBack = { viewModel.backFromEditor() },
                         onUpdateTitle = { viewModel.updateNoteTitle(activeNote.id, it) },
-                        onUpdateBodyAndSpans = { body, spans, kind ->
-                            viewModel.updateNoteBodyAndSpans(activeNote.id, body, spans, kind)
+                        onUpdateBodyAndSpans = { body, spans, kind, checklistPos ->
+                            viewModel.updateNoteBodyAndSpans(activeNote.id, body, spans, kind, checklistPos)
                         },
                         onUpdateFormat = { fmt -> viewModel.updateNoteFormat(activeNote.id, fmt) },
                         onUpdatePageBackground = { bg -> viewModel.updateNotePageBackground(activeNote.id, bg) },
                         onUpdatePageColor = { hex -> viewModel.updateNotePageColor(activeNote.id, hex) },
-                        onUpdateChecklist = { list -> viewModel.updateNoteChecklist(activeNote.id, list) },
+                        onUpdateChecklist = { list, checklistPos ->
+                            viewModel.updateNoteChecklist(activeNote.id, list, checklistPos)
+                        },
                         onUpdateTable = { table -> viewModel.updateNoteTable(activeNote.id, table) },
                         onAttachScan = { path -> viewModel.attachScanToNote(activeNote.id, path) },
                         onTogglePin = { viewModel.togglePin(activeNote.id) },
@@ -313,7 +304,6 @@ fun AnoteVoceRoot(
                         onDeleteNote = { viewModel.softDeleteNote(activeNote.id) },
                         onMoveNote = { target -> viewModel.moveSingleNote(activeNote.id, target) },
                         onNewNote = { viewModel.createNewNote(currentFolderId) },
-                        onSetAutoSortChecklist = { viewModel.setAutoSortChecklist(it) },
                         onUndo = { viewModel.undoBody(activeNote.id) },
                         onRedo = { viewModel.redoBody(activeNote.id) },
                         onShowToast = { msg -> viewModel.showToast(msg) }
@@ -453,6 +443,148 @@ private fun ShareTargetFolderSheet(
                 Box(contentAlignment = Alignment.Center) {
                     Text("Descartar", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = AnoteColors.RedDelete)
                 }
+            }
+        }
+    }
+}
+
+@Stable
+private class AnoteDrawerState(initialOpen: Boolean = false) {
+    val progress = Animatable(if (initialOpen) 1f else 0f)
+    var targetOpen by mutableStateOf(initialOpen)
+        private set
+
+    val isOpen: Boolean
+        get() = targetOpen || progress.value > 0.01f
+
+    suspend fun open() {
+        targetOpen = true
+        progress.animateTo(1f, tween(durationMillis = 240))
+    }
+
+    suspend fun close() {
+        targetOpen = false
+        progress.animateTo(0f, tween(durationMillis = 220))
+    }
+
+    suspend fun snapTo(fraction: Float) {
+        progress.snapTo(fraction.coerceIn(0f, 1f))
+    }
+}
+
+@Composable
+private fun AnoteSideDrawer(
+    drawerState: AnoteDrawerState,
+    gesturesEnabled: Boolean,
+    drawerContent: @Composable () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val fallbackWidthPx = with(density) { 340.dp.toPx() }
+    val edgeSwipeWidthPx = with(density) { 28.dp.toPx() }
+    var drawerWidthPx by remember { mutableFloatStateOf(fallbackWidthPx) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(gesturesEnabled, drawerState.isOpen, drawerWidthPx) {
+                if (!gesturesEnabled || drawerState.isOpen) return@pointerInput
+                var startedFromEdge = false
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        startedFromEdge = offset.x <= edgeSwipeWidthPx
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (startedFromEdge) {
+                            change.consume()
+                            val next = (drawerState.progress.value + dragAmount / drawerWidthPx).coerceIn(0f, 1f)
+                            scope.launch { drawerState.snapTo(next) }
+                        }
+                    },
+                    onDragEnd = {
+                        if (startedFromEdge) {
+                            startedFromEdge = false
+                            scope.launch {
+                                if (drawerState.progress.value >= 0.2f) drawerState.open() else drawerState.close()
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        if (startedFromEdge) {
+                            startedFromEdge = false
+                            scope.launch { drawerState.close() }
+                        }
+                    }
+                )
+            }
+    ) {
+        content()
+
+        val fraction = drawerState.progress.value
+        if (drawerState.targetOpen || fraction > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f * fraction))
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            scope.launch { drawerState.close() }
+                        }
+                    }
+            )
+
+            Surface(
+                color = AnoteColors.BgGrouped,
+                shadowElevation = 16.dp,
+                shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(0.90f)
+                    .widthIn(max = 380.dp)
+                    .onSizeChanged { size ->
+                        if (size.width > 0) {
+                            drawerWidthPx = size.width.toFloat()
+                        }
+                    }
+                    .graphicsLayer {
+                        translationX = -drawerWidthPx * (1f - fraction)
+                    }
+                    .pointerInput(gesturesEnabled, drawerWidthPx) {
+                        if (!gesturesEnabled) return@pointerInput
+                        var totalDx = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { totalDx = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                val next = (drawerState.progress.value + dragAmount / drawerWidthPx).coerceIn(0f, 1f)
+                                if (dragAmount < 0f || drawerState.progress.value < 1f) {
+                                    change.consume()
+                                    totalDx += dragAmount
+                                    scope.launch { drawerState.snapTo(next) }
+                                }
+                            },
+                            onDragEnd = {
+                                scope.launch {
+                                    if (totalDx < -drawerWidthPx * 0.12f || drawerState.progress.value < 0.88f) {
+                                        drawerState.close()
+                                    } else {
+                                        drawerState.open()
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch {
+                                    if (drawerState.progress.value < 0.88f) {
+                                        drawerState.close()
+                                    } else {
+                                        drawerState.open()
+                                    }
+                                }
+                            }
+                        )
+                    }
+            ) {
+                drawerContent()
             }
         }
     }

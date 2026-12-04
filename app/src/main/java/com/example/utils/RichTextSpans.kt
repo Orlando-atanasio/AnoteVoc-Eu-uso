@@ -8,14 +8,34 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import com.example.data.model.BodySpan
+import com.example.data.model.InlineFormatState
 
 object RichTextSpans {
+    private fun BodySpan.normalized(): BodySpan = BodySpan(
+        text = text,
+        color = color,
+        bg = bg,
+        bold = bold?.takeIf { it },
+        italic = italic?.takeIf { it },
+        underline = underline?.takeIf { it },
+        strikethrough = strikethrough?.takeIf { it }
+    )
+
+    private fun BodySpan.sameStyleAs(other: BodySpan): Boolean =
+        color == other.color &&
+            bg == other.bg &&
+            (bold == true) == (other.bold == true) &&
+            (italic == true) == (other.italic == true) &&
+            (underline == true) == (other.underline == true) &&
+            (strikethrough == true) == (other.strikethrough == true)
+
     fun mergeSpans(list: List<BodySpan>): List<BodySpan> {
         val out = mutableListOf<BodySpan>()
-        for (s in list) {
-            if (s.text.isEmpty()) continue
+        for (raw in list) {
+            if (raw.text.isEmpty()) continue
+            val s = raw.normalized()
             val last = out.lastOrNull()
-            if (last != null && last.color == s.color && last.bg == s.bg) {
+            if (last != null && last.sameStyleAs(s)) {
                 out[out.lastIndex] = last.copy(text = last.text + s.text)
             } else {
                 out.add(s)
@@ -26,25 +46,23 @@ object RichTextSpans {
 
     /**
      * Reconcile user text edits with existing BodySpans by keeping common prefix and suffix
-     * styling intact when typing or deleting inside the editor.
+     * styling intact when typing or deleting inside the editor, applying [typingStyle] to
+     * newly inserted characters when provided.
      */
     fun reconcileEditedText(
         oldText: String,
         oldSpans: List<BodySpan>?,
-        newText: String
+        newText: String,
+        typingStyle: InlineFormatState? = null
     ): List<BodySpan>? {
         if (newText.isEmpty()) return null
-        val src = if (!oldSpans.isNullOrEmpty()) oldSpans else if (oldText.isNotEmpty()) listOf(BodySpan(oldText)) else emptyList()
-        if (src.isEmpty()) return null
+        val srcRaw = if (!oldSpans.isNullOrEmpty()) oldSpans else if (oldText.isNotEmpty()) listOf(BodySpan(oldText)) else emptyList()
+        val joinedOld = srcRaw.joinToString("") { it.text }
+        val src = if (joinedOld == oldText) srcRaw else if (oldText.isNotEmpty()) listOf(BodySpan(oldText)) else emptyList()
 
-        // Check if any span actually has styling
-        val hasStyles = src.any { it.color != null || it.bg != null }
-        if (!hasStyles) return null
-
-        val joinedOld = src.joinToString("") { it.text }
-        if (joinedOld != oldText) {
-            return null
-        }
+        val hasOldStyles = src.any { it.hasAnyStyle() }
+        val hasTyping = typingStyle?.hasAny() == true
+        if (!hasOldStyles && !hasTyping) return null
 
         var prefixLen = 0
         val minLen = minOf(oldText.length, newText.length)
@@ -65,12 +83,23 @@ object RichTextSpans {
         if (prefixLen > 0) {
             out.addAll(sliceSpans(src, 0, prefixLen))
         }
-        // 2. Inserted middle text inherits style from caret neighbor (if prefixLen > 0)
+        // 2. Inserted middle text gets typingStyle (or inherits inline styles if typingStyle == null)
+        //    and inherits color/bg from caret neighbor when prefixLen > 0.
         val insertedEnd = newText.length - suffixLen
         if (insertedEnd > prefixLen) {
             val inserted = newText.substring(prefixLen, insertedEnd)
             val inherited = if (prefixLen > 0) spanAt(src, prefixLen - 1) else null
-            out.add(BodySpan(text = inserted, color = inherited?.color, bg = inherited?.bg))
+            out.add(
+                BodySpan(
+                    text = inserted,
+                    color = inherited?.color,
+                    bg = inherited?.bg,
+                    bold = if (typingStyle != null) typingStyle.bold.takeIf { it } else inherited?.bold?.takeIf { it },
+                    italic = if (typingStyle != null) typingStyle.italic.takeIf { it } else inherited?.italic?.takeIf { it },
+                    underline = if (typingStyle != null) typingStyle.underline.takeIf { it } else inherited?.underline?.takeIf { it },
+                    strikethrough = if (typingStyle != null) typingStyle.strikethrough.takeIf { it } else inherited?.strikethrough?.takeIf { it }
+                )
+            )
         }
         // 3. Copy suffix spans [oldText.length - suffixLen, oldText.length)
         if (suffixLen > 0) {
@@ -78,7 +107,7 @@ object RichTextSpans {
         }
 
         val merged = mergeSpans(out)
-        val stillStyled = merged.any { it.color != null || it.bg != null }
+        val stillStyled = merged.any { it.hasAnyStyle() }
         return if (stillStyled) merged else null
     }
 
@@ -104,15 +133,48 @@ object RichTextSpans {
             val overlapEnd = minOf(b, end)
             if (overlapEnd > overlapStart) {
                 out.add(
-                    BodySpan(
-                        text = sp.text.substring(overlapStart - a, overlapEnd - a),
-                        color = sp.color,
-                        bg = sp.bg
-                    )
+                    sp.copy(text = sp.text.substring(overlapStart - a, overlapEnd - a))
                 )
             }
         }
         return out
+    }
+
+    fun sliceRange(
+        spans: List<BodySpan>?,
+        plain: String,
+        start: Int,
+        end: Int
+    ): List<BodySpan>? {
+        val safeStart = start.coerceIn(0, plain.length)
+        val safeEnd = end.coerceIn(safeStart, plain.length)
+        if (safeEnd <= safeStart) return null
+        val src = if (!spans.isNullOrEmpty() && spans.joinToString("") { it.text } == plain) {
+            spans
+        } else {
+            return null
+        }
+        val sliced = mergeSpans(sliceSpans(src, safeStart, safeEnd))
+        return sliced.takeIf { list -> list.any { it.hasAnyStyle() } }
+    }
+
+    fun combineSpans(
+        beforeText: String,
+        beforeSpans: List<BodySpan>?,
+        afterText: String,
+        afterSpans: List<BodySpan>?
+    ): List<BodySpan>? {
+        val out = mutableListOf<BodySpan>()
+        if (beforeText.isNotEmpty()) {
+            val validBefore = beforeSpans?.takeIf { it.joinToString("") { s -> s.text } == beforeText }
+            out.addAll(validBefore ?: listOf(BodySpan(beforeText)))
+        }
+        if (afterText.isNotEmpty()) {
+            val validAfter = afterSpans?.takeIf { it.joinToString("") { s -> s.text } == afterText }
+            out.addAll(validAfter ?: listOf(BodySpan(afterText)))
+        }
+        val merged = mergeSpans(out)
+        return merged.takeIf { list -> list.any { it.hasAnyStyle() } }
     }
 
     fun styleRange(
@@ -126,7 +188,13 @@ object RichTextSpans {
         val safeStart = start.coerceIn(0, plain.length)
         val safeEnd = end.coerceIn(safeStart, plain.length)
         if (safeEnd <= safeStart) return spans
-        val src = if (!spans.isNullOrEmpty()) spans else if (plain.isNotEmpty()) listOf(BodySpan(plain)) else emptyList()
+        val src = if (!spans.isNullOrEmpty() && spans.joinToString("") { it.text } == plain) {
+            spans
+        } else if (plain.isNotEmpty()) {
+            listOf(BodySpan(plain))
+        } else {
+            emptyList()
+        }
         if (src.isEmpty()) return null
 
         val out = mutableListOf<BodySpan>()
@@ -149,7 +217,7 @@ object RichTextSpans {
                     if (kind == "color") color = value else bg = value
                 }
                 out.add(
-                    BodySpan(
+                    sp.copy(
                         text = sp.text.substring(cs - a, ce - a),
                         color = color,
                         bg = bg
@@ -158,34 +226,103 @@ object RichTextSpans {
             }
         }
         val merged = mergeSpans(out)
-        return merged.takeIf { it.isNotEmpty() }
+        return merged.takeIf { list -> list.any { it.hasAnyStyle() } }
+    }
+
+    /**
+     * Toggles [kind] ("bold" | "italic" | "underline" | "strikethrough") across [start, end).
+     * If all characters in the range already have [kind], turns it off; otherwise turns it on.
+     * Returns the updated spans (or null if unstyled) and the resulting active boolean for [kind].
+     */
+    fun toggleInlineStyleRange(
+        spans: List<BodySpan>?,
+        plain: String,
+        start: Int,
+        end: Int,
+        kind: String
+    ): Pair<List<BodySpan>?, Boolean> {
+        val safeStart = start.coerceIn(0, plain.length)
+        val safeEnd = end.coerceIn(safeStart, plain.length)
+        if (safeEnd <= safeStart || plain.isEmpty()) return spans to false
+
+        val src = if (!spans.isNullOrEmpty() && spans.joinToString("") { it.text } == plain) {
+            spans
+        } else {
+            listOf(BodySpan(plain))
+        }
+
+        val selectedSlices = sliceSpans(src, safeStart, safeEnd)
+        val allAlreadyActive = selectedSlices.isNotEmpty() && selectedSlices.all { it.hasInlineStyle(kind) }
+        val nextActive = !allAlreadyActive
+
+        val out = mutableListOf<BodySpan>()
+        var pos = 0
+        for (sp in src) {
+            val a = pos
+            val b = pos + sp.text.length
+            pos = b
+            val cuts = sortedSetOf(a, b)
+            if (safeStart in (a + 1) until b) cuts.add(safeStart)
+            if (safeEnd in (a + 1) until b) cuts.add(safeEnd)
+            val cutList = cuts.toList()
+            for (i in 0 until cutList.size - 1) {
+                val cs = cutList[i]
+                val ce = cutList[i + 1]
+                if (ce <= cs) continue
+                val sliced = sp.copy(text = sp.text.substring(cs - a, ce - a))
+                val updated = if (cs >= safeStart && ce <= safeEnd) {
+                    sliced.withInlineStyle(kind, nextActive)
+                } else {
+                    sliced
+                }
+                out.add(updated)
+            }
+        }
+        val merged = mergeSpans(out)
+        val result = merged.takeIf { list -> list.any { it.hasAnyStyle() } }
+        return result to nextActive
+    }
+
+    fun stylesAt(
+        spans: List<BodySpan>?,
+        plain: String,
+        selStart: Int,
+        selEnd: Int
+    ): InlineFormatState {
+        if (plain.isEmpty() || spans.isNullOrEmpty()) return InlineFormatState()
+        if (spans.joinToString("") { it.text } != plain) return InlineFormatState()
+
+        val min = minOf(selStart, selEnd).coerceIn(0, plain.length)
+        val max = maxOf(selStart, selEnd).coerceIn(min, plain.length)
+        if (max > min) {
+            val selected = sliceSpans(spans, min, max)
+            if (selected.isEmpty()) return InlineFormatState()
+            return InlineFormatState(
+                bold = selected.all { it.bold == true },
+                italic = selected.all { it.italic == true },
+                underline = selected.all { it.underline == true },
+                strikethrough = selected.all { it.strikethrough == true }
+            )
+        }
+        val probeIndex = if (min > 0) min - 1 else 0
+        val sp = spanAt(spans, probeIndex) ?: return InlineFormatState()
+        return InlineFormatState(
+            bold = sp.bold == true,
+            italic = sp.italic == true,
+            underline = sp.underline == true,
+            strikethrough = sp.strikethrough == true
+        )
     }
 
     fun toAnnotatedString(
         body: String,
         spans: List<BodySpan>?,
-        isBold: Boolean,
-        isItalic: Boolean,
-        isUnderline: Boolean,
-        isStrikethrough: Boolean,
+        isBold: Boolean = false,
+        isItalic: Boolean = false,
+        isUnderline: Boolean = false,
+        isStrikethrough: Boolean = false,
         defaultTextColor: Color = Color.Black
     ): AnnotatedString {
-        val decorations = buildList {
-            if (isUnderline) add(TextDecoration.Underline)
-            if (isStrikethrough) add(TextDecoration.LineThrough)
-        }
-        val baseDecoration = when {
-            decorations.isEmpty() -> null
-            decorations.size == 1 -> decorations.first()
-            else -> TextDecoration.combine(decorations)
-        }
-        val baseStyle = SpanStyle(
-            color = defaultTextColor,
-            fontWeight = if (isBold) FontWeight.Bold else FontWeight.Normal,
-            fontStyle = if (isItalic) FontStyle.Italic else FontStyle.Normal,
-            textDecoration = baseDecoration
-        )
-
         val joinedSpans = spans?.joinToString("") { it.text }
         val effectiveSpans = if (!spans.isNullOrEmpty() && joinedSpans == body) {
             spans
@@ -197,10 +334,26 @@ object RichTextSpans {
             for (sp in effectiveSpans) {
                 val fgColor = parseHexColor(sp.color) ?: defaultTextColor
                 val bgColor = parseHexColor(sp.bg) ?: Color.Unspecified
+                val spanBold = (sp.bold == true) || isBold
+                val spanItalic = (sp.italic == true) || isItalic
+                val spanUnderline = (sp.underline == true) || isUnderline
+                val spanStrikethrough = (sp.strikethrough == true) || isStrikethrough
+                val decorations = buildList {
+                    if (spanUnderline) add(TextDecoration.Underline)
+                    if (spanStrikethrough) add(TextDecoration.LineThrough)
+                }
+                val spanDecoration = when {
+                    decorations.isEmpty() -> null
+                    decorations.size == 1 -> decorations.first()
+                    else -> TextDecoration.combine(decorations)
+                }
                 pushStyle(
-                    baseStyle.copy(
+                    SpanStyle(
                         color = fgColor,
-                        background = bgColor
+                        background = bgColor,
+                        fontWeight = if (spanBold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (spanItalic) FontStyle.Italic else FontStyle.Normal,
+                        textDecoration = spanDecoration
                     )
                 )
                 append(sp.text)

@@ -73,12 +73,6 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         emptyList()
     )
 
-    val autoSortChecklist: StateFlow<Boolean?> = repository.autoSortChecklistFlow.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        null
-    )
-
     val userProfile: StateFlow<UserProfile> = repository.userProfileFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -418,12 +412,18 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         noteId: String,
         body: String,
         spans: List<BodySpan>?,
-        historyKind: String = "typing"
+        historyKind: String = "typing",
+        checklistPosition: Int? = null
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
         recordHistory(noteId, body, spans, historyKind)
-        val updated = note.copy(body = body, bodySpans = spans)
+        val nextFormat = if (checklistPosition != null && !note.checklist.isNullOrEmpty()) {
+            (note.format ?: NoteFormat()).copy(checklistPosition = checklistPosition.coerceIn(0, body.length))
+        } else {
+            note.format
+        }
+        val updated = note.copy(body = body, bodySpans = spans, format = nextFormat)
         updateFallbackIfMatching(updated)
         viewModelScope.launch {
             repository.updateNote(updated)
@@ -460,10 +460,22 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateNoteChecklist(noteId: String, checklist: List<ChecklistItem>?) {
+    fun updateNoteChecklist(
+        noteId: String,
+        checklist: List<ChecklistItem>?,
+        checklistPosition: Int? = null
+    ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        val updated = note.copy(checklist = checklist?.takeIf { it.isNotEmpty() })
+        val cleanChecklist = checklist?.takeIf { it.isNotEmpty() }
+        val nextFormat = when {
+            cleanChecklist == null -> note.format?.copy(checklistPosition = null)
+            checklistPosition != null -> (note.format ?: NoteFormat()).copy(
+                checklistPosition = checklistPosition.coerceIn(0, note.body.length)
+            )
+            else -> note.format
+        }
+        val updated = note.copy(checklist = cleanChecklist, format = nextFormat)
         updateFallbackIfMatching(updated)
         viewModelScope.launch {
             repository.updateNote(updated)
@@ -601,13 +613,6 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             if (_viewMode.value == ViewMode.NOTE_EDITOR) {
                 _viewMode.value = ViewMode.NOTES_LIST
             }
-        }
-    }
-
-    fun setAutoSortChecklist(enabled: Boolean) {
-        registerUserActivity()
-        viewModelScope.launch {
-            repository.setAutoSortChecklist(enabled)
         }
     }
 

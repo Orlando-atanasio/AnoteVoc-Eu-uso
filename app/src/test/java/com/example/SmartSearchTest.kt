@@ -235,7 +235,6 @@ class SmartSearchTest {
                     isDrawerOpen = true,
                     isDarkMode = false,
                     trashCount = 0,
-                    autoSortChecklist = true,
                     pendingRestore = null,
                     getFolderNoteCount = { fid -> sampleNotes.count { it.folderId == fid } },
                     getSearchResults = { q -> SmartSearch.searchNotes(sampleNotes, sampleFolders, "all", q) },
@@ -248,7 +247,6 @@ class SmartSearchTest {
                     onMoveFolder = { _, _ -> },
                     onDeleteFolder = {},
                     onSetDarkMode = {},
-                    onSetAutoSortChecklist = {},
                     onSaveBackup = { _, _ -> },
                     onShareBackup = {},
                     onPickRestoreFile = {},
@@ -319,7 +317,6 @@ class SmartSearchTest {
                                 isDrawerOpen = true,
                                 isDarkMode = false,
                                 trashCount = 0,
-                                autoSortChecklist = true,
                                 pendingRestore = null,
                                 getFolderNoteCount = { 0 },
                                 getSearchResults = { emptyList() },
@@ -332,7 +329,6 @@ class SmartSearchTest {
                                 onMoveFolder = { _, _ -> },
                                 onDeleteFolder = {},
                                 onSetDarkMode = {},
-                                onSetAutoSortChecklist = {},
                                 onSaveBackup = { _, _ -> },
                                 onShareBackup = {},
                                 onPickRestoreFile = {},
@@ -483,7 +479,6 @@ class SmartSearchTest {
                     isDrawerOpen = true,
                     isDarkMode = darkMode,
                     trashCount = 3,
-                    autoSortChecklist = true,
                     pendingRestore = null,
                     getFolderNoteCount = { fid -> sampleNotes.count { it.folderId == fid } },
                     getSearchResults = { emptyList() },
@@ -496,7 +491,6 @@ class SmartSearchTest {
                     onMoveFolder = { _, _ -> },
                     onDeleteFolder = {},
                     onSetDarkMode = { darkMode = it },
-                    onSetAutoSortChecklist = {},
                     onSaveBackup = { _, _ -> },
                     onShareBackup = {},
                     onPickRestoreFile = {},
@@ -510,12 +504,12 @@ class SmartSearchTest {
         composeRule.onNodeWithTag("folders_settings_button").performClick()
         composeRule.waitForIdle()
 
-        // Day/Night mode and Backup are shown; deleted sections are absent
+        // Day/Night mode and Backup are shown; deleted sections and hidden auto-sort switch are absent
         composeRule.onNodeWithTag("settings_theme_day_button").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_theme_night_button").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_backup_row").assertIsDisplayed()
         composeRule.onNodeWithText("Backup das pastas").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_autosort_switch").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_autosort_switch").assertDoesNotExist()
 
         composeRule.onNodeWithTag("settings_profile_row").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_organize_folders_row").assertDoesNotExist()
@@ -556,7 +550,6 @@ class SmartSearchTest {
                     isDrawerOpen = true,
                     isDarkMode = false,
                     trashCount = 0,
-                    autoSortChecklist = true,
                     pendingRestore = null,
                     getFolderNoteCount = { fid -> sampleNotes.count { it.folderId == fid } },
                     getSearchResults = { emptyList() },
@@ -569,7 +562,6 @@ class SmartSearchTest {
                     onMoveFolder = { _, _ -> },
                     onDeleteFolder = { id -> deletedId = id },
                     onSetDarkMode = {},
-                    onSetAutoSortChecklist = {},
                     onSaveBackup = { _, _ -> },
                     onShareBackup = {},
                     onPickRestoreFile = {},
@@ -630,7 +622,6 @@ class SmartSearchTest {
                     isDrawerOpen = true,
                     isDarkMode = false,
                     trashCount = 0,
-                    autoSortChecklist = true,
                     pendingRestore = null,
                     getFolderNoteCount = { 0 },
                     getSearchResults = { emptyList() },
@@ -649,7 +640,6 @@ class SmartSearchTest {
                     },
                     onDeleteFolder = {},
                     onSetDarkMode = {},
-                    onSetAutoSortChecklist = {},
                     onSaveBackup = { _, _ -> },
                     onShareBackup = {},
                     onPickRestoreFile = {},
@@ -685,5 +675,327 @@ class SmartSearchTest {
         composeRule.onNodeWithTag("folder_row_folder-login-app").performClick()
         composeRule.waitForIdle()
         assertEquals("folder-login-app", selectedFolder)
+    }
+
+    @Test
+    fun `RichTextSpans toggles inline B I U S only on selection and applies typingStyle to new text`() {
+        val plain = "Texto normal aqui"
+        // Select only "normal" (6..12) and toggle bold
+        val (boldSpans, activeBold) = com.example.utils.RichTextSpans.toggleInlineStyleRange(
+            spans = null,
+            plain = plain,
+            start = 6,
+            end = 12,
+            kind = "bold"
+        )
+        assertTrue(activeBold)
+        assertEquals(3, boldSpans?.size)
+        assertEquals(com.example.data.model.BodySpan("Texto "), boldSpans?.get(0))
+        assertEquals(com.example.data.model.BodySpan("normal", bold = true), boldSpans?.get(1))
+        assertEquals(com.example.data.model.BodySpan(" aqui"), boldSpans?.get(2))
+
+        // Querying stylesAt on selection or inside/end of "normal" reports bold = true
+        val atSelection = com.example.utils.RichTextSpans.stylesAt(boldSpans, plain, 6, 12)
+        assertTrue(atSelection.bold)
+        assertFalse(atSelection.underline)
+
+        val atPlainWord = com.example.utils.RichTextSpans.stylesAt(boldSpans, plain, 2, 2)
+        assertFalse(atPlainWord.bold)
+
+        // Empty body + typingStyle(bold = true) formats newly typed text
+        val typedFromEmpty = com.example.utils.RichTextSpans.reconcileEditedText(
+            oldText = "",
+            oldSpans = null,
+            newText = "Oi",
+            typingStyle = com.example.data.model.InlineFormatState(bold = true)
+        )
+        assertEquals(listOf(com.example.data.model.BodySpan("Oi", bold = true)), typedFromEmpty)
+
+        // Turning bold off mid-typing keeps "Oi" bold and leaves newly typed " mundo" unbolded
+        val typedAfterOff = com.example.utils.RichTextSpans.reconcileEditedText(
+            oldText = "Oi",
+            oldSpans = typedFromEmpty,
+            newText = "Oi mundo",
+            typingStyle = com.example.data.model.InlineFormatState(bold = false)
+        )
+        assertEquals(
+            listOf(
+                com.example.data.model.BodySpan("Oi", bold = true),
+                com.example.data.model.BodySpan(" mundo")
+            ),
+            typedAfterOff
+        )
+    }
+
+    @Test
+    fun `NoteEditorScreen keeps title unaffected and scopes B I U S to selection or typing`() {
+        var noteState by mutableStateOf(
+            Note(
+                id = "note-fmt-1",
+                folderId = "notas",
+                title = "Meu Titulo",
+                body = "",
+                updatedAt = "2026-12-04T10:00:00Z",
+                timeFormatted = "10:00"
+            )
+        )
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = noteState,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = false,
+                    canRedo = false,
+                    editorRevision = 0,
+                    onBack = {},
+                    onUpdateTitle = { noteState = noteState.copy(title = it) },
+                    onUpdateBodyAndSpans = { body, spans, _, checklistPos ->
+                        val nextFmt = if (checklistPos != null && !noteState.checklist.isNullOrEmpty()) {
+                            (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
+                        } else noteState.format
+                        noteState = noteState.copy(body = body, bodySpans = spans, format = nextFmt)
+                    },
+                    onUpdateFormat = { noteState = noteState.copy(format = it) },
+                    onUpdatePageBackground = {},
+                    onUpdatePageColor = {},
+                    onUpdateChecklist = { list, checklistPos ->
+                        val nextFmt = if (list.isNullOrEmpty()) {
+                            noteState.format?.copy(checklistPosition = null)
+                        } else if (checklistPos != null) {
+                            (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
+                        } else noteState.format
+                        noteState = noteState.copy(checklist = list, format = nextFmt)
+                    },
+                    onUpdateTable = {},
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onShowToast = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // 1. Empty body: activate Bold first and type -> "Forte" must be bold, Title format untouched
+        composeRule.onNodeWithTag("toolbar_bold_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(null, noteState.format)
+        composeRule.onNodeWithTag("editor_body_input").performTextInput("Forte")
+        composeRule.waitForIdle()
+        assertEquals("Forte", noteState.body)
+        assertEquals(listOf(com.example.data.model.BodySpan("Forte", bold = true)), noteState.bodySpans)
+
+        // 2. Turn Bold off, type " normal" -> "Forte" remains bold, " normal" is plain
+        composeRule.onNodeWithTag("toolbar_bold_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_body_input").performTextInput(" normal")
+        composeRule.waitForIdle()
+        assertEquals("Forte normal", noteState.body)
+        assertEquals(
+            listOf(
+                com.example.data.model.BodySpan("Forte", bold = true),
+                com.example.data.model.BodySpan(" normal")
+            ),
+            noteState.bodySpans
+        )
+
+        // 3. With existing text and NO selection, tapping Underline does NOT underline existing text
+        composeRule.onNodeWithTag("toolbar_underline_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            listOf(
+                com.example.data.model.BodySpan("Forte", bold = true),
+                com.example.data.model.BodySpan(" normal")
+            ),
+            noteState.bodySpans
+        )
+
+        // Typing after activating Underline applies underline only to the new characters
+        composeRule.onNodeWithTag("editor_body_input").performTextInput(" sub")
+        composeRule.waitForIdle()
+        assertEquals(
+            listOf(
+                com.example.data.model.BodySpan("Forte", bold = true),
+                com.example.data.model.BodySpan(" normal"),
+                com.example.data.model.BodySpan(" sub", underline = true)
+            ),
+            noteState.bodySpans
+        )
+
+        // 4. Select "normal" (6..12) and tap Strikethrough -> only "normal" gets strikethrough,
+        //    and typing right after (with S still active) continues applying strikethrough
+        composeRule.onNodeWithTag("editor_body_input").performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.SetSelection
+        ) { action ->
+            action(6, 12, false)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toolbar_strikethrough_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            listOf(
+                com.example.data.model.BodySpan("Forte", bold = true),
+                com.example.data.model.BodySpan(" "),
+                com.example.data.model.BodySpan("normal", strikethrough = true),
+                com.example.data.model.BodySpan(" sub", underline = true)
+            ),
+            noteState.bodySpans
+        )
+
+        // Collapse caret right after "normal" (at 12) and type "!" -> inherits strikethrough
+        composeRule.onNodeWithTag("editor_body_input").performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.SetSelection
+        ) { action ->
+            action(12, 12, false)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_body_input").performTextInput("!")
+        composeRule.waitForIdle()
+        assertEquals(
+            listOf(
+                com.example.data.model.BodySpan("Forte", bold = true),
+                com.example.data.model.BodySpan(" "),
+                com.example.data.model.BodySpan("normal!", strikethrough = true),
+                com.example.data.model.BodySpan(" sub", underline = true)
+            ),
+            noteState.bodySpans
+        )
+        // Title's note.format was never touched
+        assertEquals(null, noteState.format)
+    }
+
+    @Test
+    fun `checklist opens below written text by default, and at cursor when body cursor is at top or middle`() {
+        var noteState by mutableStateOf(
+            Note(
+                id = "note-chk-default",
+                folderId = "notas",
+                title = "Lista",
+                body = "Texto existente na nota",
+                updatedAt = "2026-12-04T10:00:00Z",
+                timeFormatted = "10:00"
+            )
+        )
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = noteState,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = false,
+                    canRedo = false,
+                    editorRevision = 0,
+                    onBack = {},
+                    onUpdateTitle = { noteState = noteState.copy(title = it) },
+                    onUpdateBodyAndSpans = { body, spans, _, checklistPos ->
+                        val nextFmt = if (checklistPos != null && !noteState.checklist.isNullOrEmpty()) {
+                            (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
+                        } else noteState.format
+                        noteState = noteState.copy(body = body, bodySpans = spans, format = nextFmt)
+                    },
+                    onUpdateFormat = { noteState = noteState.copy(format = it) },
+                    onUpdatePageBackground = {},
+                    onUpdatePageColor = {},
+                    onUpdateChecklist = { list, checklistPos ->
+                        val nextFmt = if (list.isNullOrEmpty()) {
+                            noteState.format?.copy(checklistPosition = null)
+                        } else if (checklistPos != null) {
+                            (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
+                        } else noteState.format
+                        noteState = noteState.copy(checklist = list, format = nextFmt)
+                    },
+                    onUpdateTable = {},
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onShowToast = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // 1. Opening a note without focusing body and tapping checklist -> opens BELOW existing text
+        composeRule.onNodeWithTag("toolbar_checklist_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(noteState.body.length, noteState.format?.checklistPosition)
+        val bodyBounds1 = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        val chkBounds1 = composeRule.onNodeWithTag("checklist_section").fetchSemanticsNode().boundsInRoot
+        assertTrue("Checklist should appear below written text", chkBounds1.top >= bodyBounds1.bottom - 1f)
+
+        // Reset checklist and place cursor at the TOP (offset 0) of multi-line body
+        noteState = noteState.copy(
+            id = "note-chk-top",
+            body = "Primeira linha\nSegunda linha",
+            checklist = null,
+            format = null
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_body_input").performClick()
+        composeRule.onNodeWithTag("editor_body_input").performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.SetSelection
+        ) { action -> action(0, 0, false) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toolbar_checklist_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, noteState.format?.checklistPosition)
+        val chkBounds2 = composeRule.onNodeWithTag("checklist_section").fetchSemanticsNode().boundsInRoot
+        val bodyBounds2 = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        assertTrue("Checklist should appear above text when cursor is at top", chkBounds2.bottom <= bodyBounds2.top + 1f)
+
+        // Reset checklist and place cursor in the MIDDLE between "Primeira linha\n" and "Segunda linha" (offset 15)
+        noteState = noteState.copy(
+            id = "note-chk-mid",
+            body = "Primeira linha\nSegunda linha",
+            checklist = null,
+            format = null
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_body_input").performClick()
+        composeRule.onNodeWithTag("editor_body_input").performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.SetSelection
+        ) { action -> action(15, 15, false) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toolbar_checklist_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(15, noteState.format?.checklistPosition)
+        val beforeBounds = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        val chkBounds3 = composeRule.onNodeWithTag("checklist_section").fetchSemanticsNode().boundsInRoot
+        val afterBounds = composeRule.onNodeWithTag("editor_body_after_input").fetchSemanticsNode().boundsInRoot
+        assertTrue(chkBounds3.top >= beforeBounds.bottom - 1f)
+        assertTrue(chkBounds3.bottom <= afterBounds.top + 1f)
+
+        // 4. Write new text at the end of a blank note (cursor blinking below written text) and tap checklist
+        noteState = noteState.copy(
+            id = "note-chk-typed",
+            body = "",
+            checklist = null,
+            format = null
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_body_input").performTextInput("Compras:\n")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toolbar_checklist_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Compras:\n".length, noteState.format?.checklistPosition)
+        val beforeBounds4 = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        val chkBounds4 = composeRule.onNodeWithTag("checklist_section").fetchSemanticsNode().boundsInRoot
+        assertTrue(chkBounds4.top >= beforeBounds4.bottom - 1f)
     }
 }
