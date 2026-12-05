@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -46,7 +43,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -64,38 +60,6 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.TableData
 import com.example.data.model.TextHierarchy
 import com.example.ui.theme.AnoteColors
-import com.example.utils.RichTextSpans
-
-data class ColorOption(val hex: String, val name: String, val inkHex: String = hex)
-
-val TEXT_COLOR_OPTIONS = listOf(
-    ColorOption("#000000", "Preto"),
-    ColorOption("#8E8E93", "Cinza"),
-    ColorOption("#2563EB", "Azul"),
-    ColorOption("#DC2626", "Vermelho"),
-    ColorOption("#16A34A", "Verde"),
-    ColorOption("#D97706", "Laranja"),
-    ColorOption("#7C3AED", "Roxo"),
-    ColorOption("#EAB308", "Amarelo")
-)
-
-val HIGHLIGHT_COLOR_OPTIONS = listOf(
-    ColorOption("#FEF08A", "Amarelo", "#CA8A04"),
-    ColorOption("#BBF7D0", "Verde", "#16A34A"),
-    ColorOption("#FBCFE8", "Rosa", "#DB2777"),
-    ColorOption("#BFDBFE", "Azul", "#2563EB"),
-    ColorOption("#FED7AA", "Laranja", "#EA580C"),
-    ColorOption("#E9D5FF", "Roxo", "#9333EA")
-)
-
-val PAGE_COLOR_OPTIONS = listOf(
-    ColorOption("#FACC15", "Amarelo"),
-    ColorOption("#4ADE80", "Verde"),
-    ColorOption("#F9A8D4", "Rosa"),
-    ColorOption("#60A5FA", "Azul"),
-    ColorOption("#FB923C", "Laranja"),
-    ColorOption("#C084FC", "Roxo")
-)
 
 @Composable
 fun TableEditorCard(
@@ -512,81 +476,3 @@ private fun StyleToggleBox(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-fun TextColorSheet(
-    pageColor: String?,
-    onPickPage: (String?) -> Unit,
-    onDismiss: () -> Unit
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = AnoteColors.BgGrouped,
-        dragHandle = null
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "Papéis da nota",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = AnoteColors.TextPrimary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("page_paper_sheet_title")
-            )
-
-            Text(
-                text = "Página",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = AnoteColors.TextSecondary
-            )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(Color.White)
-                        .border(
-                            width = if (pageColor == null) 2.dp else 1.dp,
-                            color = if (pageColor == null) AnoteColors.AmberDark else Color.Black.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(9.dp)
-                        )
-                        .clickable { onPickPage(null) }
-                        .padding(horizontal = 14.dp)
-                        .testTag("page_color_default_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Padrão", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.Black)
-                }
-
-                PAGE_COLOR_OPTIONS.forEachIndexed { idx, c ->
-                    val parsed = RichTextSpans.parseHexColor(c.hex) ?: Color.Yellow
-                    val active = pageColor == c.hex
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .shadow(2.dp, CircleShape)
-                            .clip(CircleShape)
-                            .background(parsed)
-                            .border(2.dp, if (active) Color.Black else Color.White, CircleShape)
-                            .clickable { onPickPage(c.hex) }
-                            .testTag("page_color_option_$idx")
-                    )
-                }
-            }
-        }
-    }
-}

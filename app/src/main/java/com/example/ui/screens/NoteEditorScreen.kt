@@ -132,6 +132,7 @@ import com.example.data.model.TableData
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.CameraCaptureModal
 import com.example.ui.components.HIGHLIGHT_COLOR_OPTIONS
+import com.example.ui.components.NotePaperCatalog
 import com.example.ui.components.PasscodePromptDialog
 import com.example.ui.components.SetPasswordSheet
 import com.example.ui.components.TEXT_COLOR_OPTIONS
@@ -825,8 +826,15 @@ fun NoteEditorScreen(
         }
     }
 
-    val pageLightBg = remember(note.pageColor, isDarkTheme) {
-        note.pageColor?.let { RichTextSpans.mixForTheme(it, isDarkTheme, 0.82f, 0.78f) } ?: AnoteColors.BgCard
+    val activeWallpaper = remember(note.pageColor) {
+        NotePaperCatalog.findWallpaper(note.pageColor)
+    }
+    val pageLightBg = remember(note.pageColor, isDarkTheme, activeWallpaper) {
+        if (activeWallpaper != null) {
+            AnoteColors.BgCard
+        } else {
+            note.pageColor?.let { RichTextSpans.mixForTheme(it, isDarkTheme, 0.82f, 0.78f) } ?: AnoteColors.BgCard
+        }
     }
 
     val formattedDateLine = remember(note.updatedAt, note.timeFormatted) {
@@ -847,11 +855,37 @@ fun NoteEditorScreen(
         ImageUtils.decodeSampledBitmap(note.scanDataUrl, 800)
     }
 
-    Scaffold(
-        containerColor = pageLightBg,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            Column(modifier = Modifier.background(pageLightBg).statusBarsPadding()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (activeWallpaper != null) {
+            Image(
+                painter = painterResource(id = activeWallpaper.drawableRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .testTag("editor_wallpaper_background")
+            )
+            val scrimColor = when {
+                isDarkTheme -> Color(0xFF141416).copy(alpha = 0.62f)
+                activeWallpaper.needsLightScrim -> Color.White.copy(alpha = 0.34f)
+                else -> Color.White.copy(alpha = 0.08f)
+            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(scrimColor)
+            )
+        }
+
+        Scaffold(
+            containerColor = if (activeWallpaper != null) Color.Transparent else pageLightBg,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                Column(
+                    modifier = Modifier
+                        .background(if (activeWallpaper != null) pageLightBg.copy(alpha = 0.72f) else pageLightBg)
+                        .statusBarsPadding()
+                ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1722,7 +1756,7 @@ fun NoteEditorScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(pageLightBg)
+                .then(if (activeWallpaper == null) Modifier.background(pageLightBg) else Modifier)
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 14.dp)
@@ -1797,7 +1831,11 @@ fun NoteEditorScreen(
                                         var y = step
                                         while (y < size.height) {
                                             drawLine(
-                                                color = AnoteColors.Divider,
+                                                color = if (activeWallpaper != null) {
+                                                    AnoteColors.TextSecondary.copy(alpha = 0.25f)
+                                                } else {
+                                                    AnoteColors.Divider
+                                                },
                                                 start = Offset(0f, y),
                                                 end = Offset(size.width, y),
                                                 strokeWidth = 1.dp.toPx()
@@ -2139,6 +2177,7 @@ fun NoteEditorScreen(
                 }
             }
         }
+    }
     }
 
     // Page / Paper Color Sheet

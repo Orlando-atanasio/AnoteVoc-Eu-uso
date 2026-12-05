@@ -16,6 +16,7 @@ import com.example.data.model.NoteFormat
 import com.example.data.model.PhotoTransform
 import com.example.data.model.TableData
 import com.example.data.model.UserProfile
+import com.example.ui.components.NotePaperCatalog
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -349,7 +350,7 @@ object BackupManager {
                 format = format,
                 bodySpans = bodySpans,
                 pageBackground = if (o.optString("pageBackground") == "lines") "lines" else null,
-                pageColor = o.optString("pageColor")?.takeIf { hexRegex.matches(it) },
+                pageColor = o.optString("pageColor")?.takeIf { NotePaperCatalog.isValidPageColor(it) },
                 tables = parsedTables
             )
         }

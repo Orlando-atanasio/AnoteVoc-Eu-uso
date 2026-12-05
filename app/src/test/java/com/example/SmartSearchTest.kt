@@ -1613,4 +1613,115 @@ class SmartSearchTest {
         composeRule.waitForIdle()
         assertEquals(2, viewModel.currentNote.value?.resolvedTables()?.size)
     }
+
+    @Test
+    fun `paper catalog and sheet organize all solid colors and categorized wallpapers cleanly`() {
+        assertEquals(12, com.example.ui.components.PAGE_COLOR_OPTIONS.size)
+        assertEquals(22, com.example.ui.components.WALLPAPER_OPTIONS.size)
+        assertEquals(22, com.example.ui.components.WALLPAPER_OPTIONS.map { it.key }.toSet().size)
+        assertTrue(com.example.ui.components.NotePaperCatalog.isValidPageColor("#F0EDE8"))
+        assertTrue(com.example.ui.components.NotePaperCatalog.isValidPageColor("paper:botanico_cerejeira"))
+        assertFalse(com.example.ui.components.NotePaperCatalog.isValidPageColor("paper:inexistente"))
+
+        var pickedPageColor by mutableStateOf<String?>(null)
+        composeRule.setContent {
+            AnoteVoceTheme {
+                com.example.ui.components.TextColorSheet(
+                    pageColor = pickedPageColor,
+                    onPickPage = { pickedPageColor = it },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Header, reset button, solid colors section, and category pills are visible
+        composeRule.onNodeWithTag("page_paper_sheet_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("page_color_default_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Página").assertIsDisplayed()
+        composeRule.onNodeWithTag("paper_category_botanical")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        // Selecting a botanical wallpaper updates pageColor cleanly
+        composeRule.onNodeWithTag("page_wallpaper_option_paper:botanico_cerejeira")
+            .performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("paper:botanico_cerejeira", pickedPageColor)
+
+        // Switching to solids and picking one of the new pastel colors works cleanly
+        composeRule.onNodeWithTag("paper_category_solids")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("page_color_option_6")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("#F0EDE8", pickedPageColor)
+
+        // Resetting back to Padrão clears pageColor to null
+        composeRule.onNodeWithTag("page_color_default_button")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals(null, pickedPageColor)
+    }
+
+    @Test
+    fun `note editor and backup preserve wallpaper selection end to end`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val note = sampleNotes[0].copy(pageColor = "paper:aqua_rosa_nuvens")
+        val exported = com.example.utils.BackupManager.buildBackupJson(
+            context = context,
+            folders = sampleFolders,
+            notes = listOf(note),
+            profile = com.example.data.model.UserProfile()
+        )
+        val tmpFile = java.io.File(context.cacheDir, "test_wallpaper_backup.json").apply {
+            writeText(exported)
+        }
+        val parseResult = com.example.utils.BackupManager.parseBackupFromUri(
+            context = context,
+            uri = android.net.Uri.fromFile(tmpFile)
+        )
+        assertTrue(parseResult is com.example.utils.BackupParseResult.Success)
+        val imported = (parseResult as com.example.utils.BackupParseResult.Success).data
+        assertEquals("paper:aqua_rosa_nuvens", imported.notes.first().pageColor)
+        tmpFile.delete()
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = note,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = false,
+                    canRedo = false,
+                    editorRevision = 0,
+                    onBack = {},
+                    onUpdateTitle = {},
+                    onUpdateBodyAndSpans = { _, _, _, _, _ -> },
+                    onUpdateBodyWithTables = { _, _, _, _, _ -> },
+                    onUpdateFormat = {},
+                    onUpdatePageBackground = {},
+                    onUpdatePageColor = {},
+                    onUpdateChecklist = { _, _ -> },
+                    onUpdateTable = { _, _, _, _ -> },
+                    onUpdateTables = { _, _ -> },
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onShowToast = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_wallpaper_background").assertIsDisplayed()
+    }
 }
+

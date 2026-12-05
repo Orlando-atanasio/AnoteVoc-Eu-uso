@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,7 +75,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +91,7 @@ import com.example.data.model.Note
 import com.example.ui.components.AppWatermark
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.AppleFolderIcon
+import com.example.ui.components.NotePaperCatalog
 import com.example.ui.theme.AnoteColors
 import com.example.ui.viewmodel.NotesViewModel
 import com.example.utils.RichTextSpans
@@ -968,46 +972,68 @@ private fun TrashNoteRow(
 ) {
     val remaining = NotesViewModel.daysUntilPurge(note.deletedAt)
     val isDark = AnoteColors.isDark
-    val accentColor = remember(note.pageColor) { RichTextSpans.parseHexColor(note.pageColor) }
-    val paperBg = remember(note.pageColor, isDark) { note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) } }
+    val wallpaper = remember(note.pageColor) { NotePaperCatalog.findWallpaper(note.pageColor) }
+    val accentHex = remember(note.pageColor) { NotePaperCatalog.accentHexFor(note.pageColor) }
+    val accentColor = remember(accentHex) { RichTextSpans.parseHexColor(accentHex) }
+    val paperBg = remember(note.pageColor, isDark, wallpaper) {
+        if (wallpaper != null) null else note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) }
+    }
     val showLines = note.pageBackground == "lines"
     val lineColor = remember(accentColor) { accentColor?.copy(alpha = 0.24f) ?: AnoteColors.Divider }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                if (size.width <= 0f || size.height <= 0f) return@drawBehind
-                if (paperBg != null) {
-                    drawRect(color = paperBg.copy(alpha = 0.92f))
-                }
-                if (showLines) {
-                    val step = 13.dp.toPx()
-                    val stroke = 0.8.dp.toPx()
-                    if (step > 0f) {
-                        var y = step
-                        while (y < size.height - 2f) {
-                            drawLine(
-                                color = lineColor,
-                                start = Offset(0f, y),
-                                end = Offset(size.width, y),
-                                strokeWidth = stroke
-                            )
-                            y += step
+    Box(modifier = Modifier.fillMaxWidth()) {
+        if (wallpaper != null) {
+            Image(
+                painter = painterResource(id = wallpaper.drawableRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        if (isDark) Color(0xFF141416).copy(alpha = 0.72f)
+                        else Color.White.copy(alpha = 0.45f)
+                    )
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                    if (paperBg != null) {
+                        drawRect(color = paperBg.copy(alpha = 0.92f))
+                    }
+                    if (showLines) {
+                        val step = 13.dp.toPx()
+                        val stroke = 0.8.dp.toPx()
+                        if (step > 0f) {
+                            var y = step
+                            while (y < size.height - 2f) {
+                                drawLine(
+                                    color = lineColor,
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = stroke
+                                )
+                                y += step
+                            }
                         }
                     }
+                    if (accentColor != null) {
+                        drawRect(
+                            color = accentColor,
+                            topLeft = Offset.Zero,
+                            size = Size(4.dp.toPx().coerceAtMost(size.width), size.height)
+                        )
+                    }
                 }
-                if (accentColor != null) {
-                    drawRect(
-                        color = accentColor,
-                        topLeft = Offset.Zero,
-                        size = Size(4.dp.toPx().coerceAtMost(size.width), size.height)
-                    )
-                }
-            }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = note.title.ifBlank { "Sem título" },
@@ -1038,6 +1064,7 @@ private fun TrashNoteRow(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -1053,12 +1080,17 @@ private fun SwipeableNoteRow(
     val animatedOffset by animateFloatAsState(targetValue = rawOffset, label = "swipeOffset")
 
     val isDark = AnoteColors.isDark
-    val accentColor = remember(note.pageColor) { RichTextSpans.parseHexColor(note.pageColor) }
-    val paperBg = remember(note.pageColor, isDark) { note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) } }
+    val wallpaper = remember(note.pageColor) { NotePaperCatalog.findWallpaper(note.pageColor) }
+    val accentHex = remember(note.pageColor) { NotePaperCatalog.accentHexFor(note.pageColor) }
+    val accentColor = remember(accentHex) { RichTextSpans.parseHexColor(accentHex) }
+    val paperBg = remember(note.pageColor, isDark, wallpaper) {
+        if (wallpaper != null) null else note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) }
+    }
     val showLines = note.pageBackground == "lines"
     val lineColor = remember(accentColor) { accentColor?.copy(alpha = 0.24f) ?: AnoteColors.Divider }
     val isSwiping = animatedOffset > 0.5f
     val rowBgColor = when {
+        wallpaper != null -> Color.Transparent
         paperBg != null -> paperBg.copy(alpha = if (isSwiping) 1f else 0.94f)
         isSelected -> AnoteColors.BgSelection.copy(alpha = if (isSwiping) 1f else 0.94f)
         isSwiping -> AnoteColors.BgCard
@@ -1093,11 +1125,32 @@ private fun SwipeableNoteRow(
             }
         }
 
-        Row(
+        Box(
             modifier = Modifier
                 .offset { IntOffset(animatedOffset.roundToInt(), 0) }
                 .fillMaxWidth()
-                .drawBehind {
+        ) {
+            if (wallpaper != null) {
+                Image(
+                    painter = painterResource(id = wallpaper.drawableRes),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            if (isDark) Color(0xFF141416).copy(alpha = 0.72f)
+                            else Color.White.copy(alpha = if (wallpaper.needsLightScrim) 0.58f else 0.42f)
+                        )
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
                     if (size.width <= 0f || size.height <= 0f) return@drawBehind
                     if (rowBgColor != Color.Transparent) {
                         drawRect(color = rowBgColor)
@@ -1233,6 +1286,7 @@ private fun SwipeableNoteRow(
                 }
             }
         }
+        }
     }
 }
 
@@ -1247,11 +1301,16 @@ private fun GalleryNoteCard(
     onPurge: () -> Unit
 ) {
     val isDark = AnoteColors.isDark
-    val accentColor = remember(note.pageColor) { RichTextSpans.parseHexColor(note.pageColor) }
-    val paperBg = remember(note.pageColor, isDark) { note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) } }
+    val wallpaper = remember(note.pageColor) { NotePaperCatalog.findWallpaper(note.pageColor) }
+    val accentHex = remember(note.pageColor) { NotePaperCatalog.accentHexFor(note.pageColor) }
+    val accentColor = remember(accentHex) { RichTextSpans.parseHexColor(accentHex) }
+    val paperBg = remember(note.pageColor, isDark, wallpaper) {
+        if (wallpaper != null) null else note.pageColor?.let { RichTextSpans.mixForTheme(it, isDark) }
+    }
     val showLines = note.pageBackground == "lines"
     val lineColor = remember(accentColor) { accentColor?.copy(alpha = 0.24f) ?: AnoteColors.Divider }
     val cardBgColor = when {
+        wallpaper != null -> AnoteColors.BgCard
         paperBg != null -> paperBg.copy(alpha = 0.94f)
         isSelected -> AnoteColors.BgSelection.copy(alpha = 0.94f)
         else -> AnoteColors.BgCard.copy(alpha = 0.88f)
@@ -1277,10 +1336,27 @@ private fun GalleryNoteCard(
             .clickable(enabled = !isTrash, onClick = onOpen)
             .testTag("note_grid_card_${note.id}")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawBehind {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (wallpaper != null) {
+                Image(
+                    painter = painterResource(id = wallpaper.drawableRes),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            if (isDark) Color(0xFF141416).copy(alpha = 0.65f)
+                            else Color.White.copy(alpha = if (wallpaper.needsLightScrim) 0.50f else 0.28f)
+                        )
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
                     if (size.width <= 0f || size.height <= 0f) return@drawBehind
                     if (showLines) {
                         val step = 14.dp.toPx()
@@ -1411,6 +1487,7 @@ private fun GalleryNoteCard(
                     color = AnoteColors.TextSecondary
                 )
             }
+        }
         }
     }
 }
