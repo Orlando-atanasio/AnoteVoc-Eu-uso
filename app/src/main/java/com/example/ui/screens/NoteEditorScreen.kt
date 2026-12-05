@@ -54,7 +54,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FormatColorReset
-import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Lock
@@ -228,11 +227,14 @@ fun NoteEditorScreen(
         }
     }
 
-    // Checklist new item state
-    var newChecklistText by remember(note.id) { mutableStateOf("") }
-    val newChecklistFocus = remember { FocusRequester() }
-    val firstChecklistItemFocus = remember { FocusRequester() }
-    var shouldFocusFirstChecklistItem by remember(note.id) { mutableStateOf(false) }
+    // Checklist focus & item-advance state
+    val checklistFocusRequesters = remember(note.id) { mutableMapOf<String, FocusRequester>() }
+    var pendingFocusChecklistItemId by remember(note.id) { mutableStateOf<String?>(null) }
+
+    // Table placement: starts at top when note has no text/checklist, otherwise right below text
+    var isTableAtTop by remember(note.id) {
+        mutableStateOf(note.table != null && note.body.isEmpty() && note.checklist.isNullOrEmpty())
+    }
 
     // Focus tracking for checklist cursor-placement rule
     var isBodyFocused by remember(note.id) { mutableStateOf(false) }
@@ -371,13 +373,38 @@ fun NoteEditorScreen(
         val existing = note.checklist
         if (existing.isNullOrEmpty()) {
             val insertPos = computeChecklistInsertPosition()
-            shouldFocusFirstChecklistItem = true
-            onUpdateChecklist(
-                listOf(ChecklistItem("item-${System.currentTimeMillis()}", "", false)),
-                insertPos
-            )
+            val firstItem = ChecklistItem("item-${System.currentTimeMillis()}", "", false)
+            pendingFocusChecklistItemId = firstItem.id
+            onUpdateChecklist(listOf(firstItem), insertPos)
         } else {
-            runCatching { newChecklistFocus.requestFocus() }
+            val blankItem = existing.firstOrNull { it.text.isBlank() }
+            if (blankItem != null) {
+                // Keep focus on the existing empty item; never jump down before user writes something
+                pendingFocusChecklistItemId = blankItem.id
+                runCatching { checklistFocusRequesters[blankItem.id]?.requestFocus() }
+            } else {
+                val newItem = ChecklistItem("item-${System.currentTimeMillis()}-${(100..999).random()}", "", false)
+                val unchecked = existing.filter { !it.checked }
+                val checked = existing.filter { it.checked }
+                pendingFocusChecklistItemId = newItem.id
+                onUpdateChecklist(unchecked + newItem + checked, checklistSplitPos)
+            }
+        }
+    }
+
+    fun advanceOrAppendChecklistItem(index: Int, currentText: String) {
+        if (currentText.isBlank()) return
+        val existing = note.checklist ?: return
+        val nextUnchecked = existing.getOrNull(index + 1)?.takeIf { !it.checked }
+        if (nextUnchecked != null) {
+            pendingFocusChecklistItemId = nextUnchecked.id
+            runCatching { checklistFocusRequesters[nextUnchecked.id]?.requestFocus() }
+        } else {
+            val newItem = ChecklistItem("item-${System.currentTimeMillis()}-${(100..999).random()}", "", false)
+            val unchecked = existing.filter { !it.checked }
+            val checked = existing.filter { it.checked }
+            pendingFocusChecklistItemId = newItem.id
+            onUpdateChecklist(unchecked + newItem + checked, checklistSplitPos)
         }
     }
 
@@ -592,22 +619,6 @@ fun NoteEditorScreen(
             selection = newSelection
         )
         onUpdateBodyAndSpans(combinedBody, combinedSpans, historyKind, checklistSplitPos)
-    }
-
-    fun insertSnippetAtCaret(snippet: String) {
-        if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
-            val text = afterFieldValue.text
-            val selStart = afterFieldValue.selection.min.coerceIn(0, text.length)
-            val selEnd = afterFieldValue.selection.max.coerceIn(selStart, text.length)
-            val nextText = text.substring(0, selStart) + snippet + text.substring(selEnd)
-            commitAfterEdit(nextText, TextRange(selStart + snippet.length), "discrete")
-        } else {
-            val text = bodyFieldValue.text
-            val selStart = bodyFieldValue.selection.min.coerceIn(0, text.length)
-            val selEnd = bodyFieldValue.selection.max.coerceIn(selStart, text.length)
-            val nextText = text.substring(0, selStart) + snippet + text.substring(selEnd)
-            commitBeforeEdit(nextText, TextRange(selStart + snippet.length), "discrete")
-        }
     }
 
     fun indentCurrentLine(addSpaces: Boolean) {
@@ -1346,19 +1357,39 @@ fun NoteEditorScreen(
                             )
                         }
 
+                        val hasTable = note.table != null
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { insertSnippetAtCaret("1. ") }
-                                .testTag("toolbar_numbered_button"),
+                                .background(
+                                    if (hasTable) AnoteColors.AmberDark.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    activeBrush = null
+                                    showTextColorTray = false
+                                    showHighlighterTray = false
+                                    if (note.table == null) {
+                                        isTableAtTop = note.body.isEmpty() && note.checklist.isNullOrEmpty()
+                                        onUpdateTable(
+                                            TableData(
+                                                headers = listOf("", ""),
+                                                rows = listOf(listOf("", ""), listOf("", ""))
+                                            )
+                                        )
+                                    } else {
+                                        onShowToast("Tabela já inserida nesta nota.")
+                                    }
+                                }
+                                .testTag("toolbar_table_button"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.FormatListNumbered,
-                                contentDescription = "Lista numerada",
-                                tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                imageVector = Icons.Filled.GridOn,
+                                contentDescription = "Inserir tabela",
+                                tint = if (hasTable) AnoteColors.AmberDark else AnoteColors.TextPrimary.copy(alpha = 0.85f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1549,12 +1580,25 @@ fun NoteEditorScreen(
 
             val bodyLineHeight = if (showLines) 28.sp else (fontSizeSp * 1.45f).sp
 
+            // Interactive Table at top when inserted on an empty note (no text or checklist)
+            if (note.table != null && isTableAtTop) {
+                TableEditorCard(
+                    table = note.table,
+                    onChange = { onUpdateTable(it) },
+                    onRemove = {
+                        isTableAtTop = false
+                        onUpdateTable(null)
+                    }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             // Body text BEFORE checklist (or the entire body when no checklist is present)
             if (!hasChecklist || checklistSplitPos > 0) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = if (hasChecklist) 28.dp else 360.dp)
+                        .heightIn(min = if (hasChecklist || (note.table != null && !isTableAtTop)) 28.dp else if (isTableAtTop) 240.dp else 360.dp)
                         .then(
                             if (showLines) {
                                 Modifier.drawBehind {
@@ -1623,7 +1667,7 @@ fun NoteEditorScreen(
                         onTextLayout = { beforeTextLayout = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = if (hasChecklist) 28.dp else 360.dp)
+                            .heightIn(min = if (hasChecklist || (note.table != null && !isTableAtTop)) 28.dp else if (isTableAtTop) 240.dp else 360.dp)
                             .onFocusChanged { state ->
                                 isBodyFocused = state.isFocused
                                 if (state.isFocused) activeBodySlot = "before"
@@ -1667,10 +1711,14 @@ fun NoteEditorScreen(
             // Interactive Checklist (positioned at the blinking cursor, or below existing text by default)
             val checklist = note.checklist
             if (!checklist.isNullOrEmpty()) {
-                LaunchedEffect(shouldFocusFirstChecklistItem, checklist.size) {
-                    if (shouldFocusFirstChecklistItem) {
-                        shouldFocusFirstChecklistItem = false
-                        runCatching { firstChecklistItemFocus.requestFocus() }
+                LaunchedEffect(pendingFocusChecklistItemId, checklist) {
+                    val targetId = pendingFocusChecklistItemId
+                    if (targetId != null && checklist.any { it.id == targetId }) {
+                        val requester = checklistFocusRequesters[targetId]
+                        if (requester != null) {
+                            pendingFocusChecklistItemId = null
+                            runCatching { requester.requestFocus() }
+                        }
                     }
                 }
                 Column(
@@ -1681,6 +1729,9 @@ fun NoteEditorScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     checklist.forEachIndexed { index, item ->
+                        val itemFocus = remember(item.id) {
+                            checklistFocusRequesters.getOrPut(item.id) { FocusRequester() }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1724,15 +1775,24 @@ fun NoteEditorScreen(
                                 BasicTextField(
                                     value = item.text,
                                     onValueChange = { next ->
-                                        val updated = checklist.map {
-                                            if (it.id == item.id) it.copy(text = next) else it
+                                        val hadNewline = next.contains('\n')
+                                        val clean = next.replace("\n", "")
+                                        if (clean != item.text) {
+                                            val updated = checklist.map {
+                                                if (it.id == item.id) it.copy(text = clean) else it
+                                            }
+                                            onUpdateChecklist(updated, checklistSplitPos)
                                         }
-                                        onUpdateChecklist(updated, checklistSplitPos)
+                                        if (hadNewline && clean.isNotBlank()) {
+                                            advanceOrAppendChecklistItem(index, clean)
+                                        }
                                     },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                     keyboardActions = KeyboardActions(onNext = {
-                                        runCatching { newChecklistFocus.requestFocus() }
+                                        if (item.text.isNotBlank()) {
+                                            advanceOrAppendChecklistItem(index, item.text)
+                                        }
                                     }),
                                     textStyle = TextStyle(
                                         fontSize = 17.sp,
@@ -1742,10 +1802,7 @@ fun NoteEditorScreen(
                                     cursorBrush = SolidColor(AnoteColors.AmberDark),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .then(
-                                            if (index == 0) Modifier.focusRequester(firstChecklistItemFocus)
-                                            else Modifier
-                                        )
+                                        .focusRequester(itemFocus)
                                         .testTag("checklist_item_input_$index")
                                 )
                             }
@@ -1763,62 +1820,26 @@ fun NoteEditorScreen(
                             )
                         }
                     }
+                }
 
-                    // Add new checklist item row (clean blank field without helper text)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .border(
-                                    1.4.dp,
-                                    AnoteColors.TextTertiary.copy(alpha = 0.5f),
-                                    RoundedCornerShape(5.dp)
-                                )
-                                .clickable { runCatching { newChecklistFocus.requestFocus() } }
-                        )
-                        Box(modifier = Modifier.weight(1f)) {
-                            BasicTextField(
-                                value = newChecklistText,
-                                onValueChange = { newChecklistText = it },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = {
-                                    val trimmed = newChecklistText.trim()
-                                    if (trimmed.isNotEmpty()) {
-                                        val newItem = ChecklistItem(
-                                            id = "item-${System.currentTimeMillis()}-${(100..999).random()}",
-                                            text = trimmed,
-                                            checked = false
-                                        )
-                                        val updated = checklist + newItem
-                                        onUpdateChecklist(
-                                            updated.filter { !it.checked } + updated.filter { it.checked },
-                                            checklistSplitPos
-                                        )
-                                        newChecklistText = ""
-                                    }
-                                }),
-                                textStyle = TextStyle(fontSize = 17.sp, color = AnoteColors.TextPrimary),
-                                cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(newChecklistFocus)
-                                    .testTag("checklist_new_item_input")
-                            )
+                // Interactive Table right below checklist when no trailing text exists
+                if (note.table != null && !isTableAtTop && afterBodyText.isEmpty()) {
+                    TableEditorCard(
+                        table = note.table,
+                        onChange = { onUpdateTable(it) },
+                        onRemove = {
+                            isTableAtTop = false
+                            onUpdateTable(null)
                         }
-                    }
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                 }
 
                 // Body text BELOW checklist (remaining text when checklist was inserted at top/middle, or typing below checklist)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 240.dp)
+                        .heightIn(min = if (note.table != null && !isTableAtTop && afterBodyText.isNotEmpty()) 28.dp else 240.dp)
                         .then(
                             if (showLines) {
                                 Modifier.drawBehind {
@@ -1879,7 +1900,7 @@ fun NoteEditorScreen(
                         onTextLayout = { afterTextLayout = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 240.dp)
+                            .heightIn(min = if (note.table != null && !isTableAtTop && afterBodyText.isNotEmpty()) 28.dp else 240.dp)
                             .onFocusChanged { state ->
                                 isAfterBodyFocused = state.isFocused
                                 if (state.isFocused) activeBodySlot = "after"
@@ -1917,12 +1938,15 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Interactive Table
-            if (note.table != null) {
+            // Interactive Table right below written text
+            if (note.table != null && !isTableAtTop && (!hasChecklist || afterBodyText.isNotEmpty())) {
                 TableEditorCard(
                     table = note.table,
                     onChange = { onUpdateTable(it) },
-                    onRemove = { onUpdateTable(null) }
+                    onRemove = {
+                        isTableAtTop = false
+                        onUpdateTable(null)
+                    }
                 )
             }
 

@@ -170,10 +170,10 @@ class MainActivitySmokeTest {
 
         // Top font size dropdown box must be gone
         composeRule.onNodeWithTag("font_size_picker_button").assertDoesNotExist()
-        // Old table, format sheet, and bullet list buttons must be gone
-        composeRule.onNodeWithTag("toolbar_table_button").assertDoesNotExist()
+        // Old format sheet, bullet list, and numbered list buttons must be gone
         composeRule.onNodeWithTag("toolbar_format_button").assertDoesNotExist()
         composeRule.onNodeWithTag("toolbar_bullet_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("toolbar_numbered_button").assertDoesNotExist()
 
         // All requested bottom toolbar buttons are displayed
         composeRule.onNodeWithTag("toolbar_bold_button").assertIsDisplayed()
@@ -182,7 +182,7 @@ class MainActivitySmokeTest {
         composeRule.onNodeWithTag("toolbar_strikethrough_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_text_color_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_highlighter_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("toolbar_numbered_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_table_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_checklist_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_font_size_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_color_button").assertIsDisplayed()
@@ -201,9 +201,12 @@ class MainActivitySmokeTest {
         composeRule.onNodeWithTag("toolbar_strikethrough_button").performClick()
         composeRule.waitForIdle()
 
-        // Numbered list inserts directly
-        composeRule.onNodeWithTag("toolbar_numbered_button").performClick()
-        composeRule.waitForIdle()
+        // Grid/Table button inserts interactive Excel-style table directly into the note
+        composeRule.onNodeWithTag("toolbar_table_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("table_editor_card").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("table_editor_card").assertIsDisplayed()
 
         // Text color button extends text color dots upward above the toolbar and auto-closes on pick
         composeRule.onNodeWithTag("toolbar_text_color_button").performClick()

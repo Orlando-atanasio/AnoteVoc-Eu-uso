@@ -17,6 +17,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
@@ -1105,5 +1106,176 @@ class SmartSearchTest {
         composeRule.onNodeWithTag("toolbar_text_color_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("brush_mode_banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun `NoteEditorScreen table inserts at top when note empty and directly below text when body has text`() {
+        var noteState by mutableStateOf(
+            Note(
+                id = "note-table-empty",
+                folderId = "notas",
+                title = "",
+                body = "",
+                updatedAt = "2026-12-05T10:00:00Z",
+                timeFormatted = "10:00"
+            )
+        )
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = noteState,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = false,
+                    canRedo = false,
+                    editorRevision = 0,
+                    onBack = {},
+                    onUpdateTitle = { noteState = noteState.copy(title = it) },
+                    onUpdateBodyAndSpans = { body, spans, _, _ ->
+                        noteState = noteState.copy(body = body, bodySpans = spans)
+                    },
+                    onUpdateFormat = { noteState = noteState.copy(format = it) },
+                    onUpdatePageBackground = {},
+                    onUpdatePageColor = {},
+                    onUpdateChecklist = { list, _ -> noteState = noteState.copy(checklist = list) },
+                    onUpdateTable = { tbl -> noteState = noteState.copy(table = tbl) },
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onShowToast = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // 1. Empty note -> table appears at the top (above editor_body_input)
+        composeRule.onNodeWithTag("toolbar_table_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("table_editor_card").assertIsDisplayed()
+
+        val tableBoundsEmpty = composeRule.onNodeWithTag("table_editor_card").fetchSemanticsNode().boundsInRoot
+        val bodyBoundsEmpty = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected table at top above body on empty note (table=$tableBoundsEmpty, body=$bodyBoundsEmpty)",
+            tableBoundsEmpty.bottom <= bodyBoundsEmpty.top + 20f
+        )
+
+        // 2. Note with existing text -> table appears immediately below text (not 360dp down)
+        noteState = noteState.copy(
+            id = "note-table-text",
+            body = "Texto existente",
+            table = null
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("toolbar_table_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("table_editor_card").assertIsDisplayed()
+
+        val bodyBoundsText = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        val tableBoundsText = composeRule.onNodeWithTag("table_editor_card").fetchSemanticsNode().boundsInRoot
+        val gap = tableBoundsText.top - bodyBoundsText.bottom
+        assertTrue(
+            "Expected table directly below written text (gap=$gap, body=$bodyBoundsText, table=$tableBoundsText)",
+            gap in -5f..80f
+        )
+    }
+
+    @Test
+    fun `NoteEditorScreen checklist creates single item and does not jump down until user writes text`() {
+        var noteState by mutableStateOf(
+            Note(
+                id = "note-chk-gate",
+                folderId = "notas",
+                title = "Lista",
+                body = "",
+                updatedAt = "2026-12-05T10:00:00Z",
+                timeFormatted = "10:00"
+            )
+        )
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = noteState,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = false,
+                    canRedo = false,
+                    editorRevision = 0,
+                    onBack = {},
+                    onUpdateTitle = { noteState = noteState.copy(title = it) },
+                    onUpdateBodyAndSpans = { body, spans, _, checklistPos ->
+                        val nextFmt = if (checklistPos != null && !noteState.checklist.isNullOrEmpty()) {
+                            (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
+                        } else noteState.format
+                        noteState = noteState.copy(body = body, bodySpans = spans, format = nextFmt)
+                    },
+                    onUpdateFormat = { noteState = noteState.copy(format = it) },
+                    onUpdatePageBackground = {},
+                    onUpdatePageColor = {},
+                    onUpdateChecklist = { list, checklistPos ->
+                        val nextFmt = if (list.isNullOrEmpty()) {
+                            noteState.format?.copy(checklistPosition = null)
+                        } else if (checklistPos != null) {
+                            (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
+                        } else noteState.format
+                        noteState = noteState.copy(checklist = list, format = nextFmt)
+                    },
+                    onUpdateTable = {},
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onShowToast = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // First tap on checklist button creates exactly 1 item
+        composeRule.onNodeWithTag("toolbar_checklist_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("checklist_item_input_0").assertExists()
+        composeRule.onNodeWithTag("checklist_item_input_1").assertDoesNotExist()
+        assertEquals(1, noteState.checklist?.size)
+
+        // Tapping checklist again while item 0 is empty must NOT add another row or jump down
+        composeRule.onNodeWithTag("toolbar_checklist_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("checklist_item_input_1").assertDoesNotExist()
+        assertEquals(1, noteState.checklist?.size)
+
+        // Pressing newline/IME Next while item 0 is empty must NOT add another row
+        composeRule.onNodeWithTag("checklist_item_input_0").performTextInput("\n")
+        composeRule.onNodeWithTag("checklist_item_input_0").performImeAction()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("checklist_item_input_1").assertDoesNotExist()
+        assertEquals(1, noteState.checklist?.size)
+
+        // After writing text and pressing Enter/Next, a second item appears below
+        composeRule.onNodeWithTag("checklist_item_input_0").performTextInput("Arroz")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("checklist_item_input_0").performImeAction()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("checklist_item_input_1").assertExists()
+        assertEquals(2, noteState.checklist?.size)
+        val item0Bounds = composeRule.onNodeWithTag("checklist_item_input_0").fetchSemanticsNode().boundsInRoot
+        val item1Bounds = composeRule.onNodeWithTag("checklist_item_input_1").fetchSemanticsNode().boundsInRoot
+        assertTrue("Second checklist item should appear below first", item1Bounds.top >= item0Bounds.bottom - 1f)
     }
 }

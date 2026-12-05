@@ -102,6 +102,7 @@ fun TableEditorCard(
             .fillMaxWidth()
             .padding(vertical = 8.dp)
             .border(1.dp, AnoteColors.Divider, RoundedCornerShape(8.dp))
+            .testTag("table_editor_card")
     ) {
         Column {
             Row(
