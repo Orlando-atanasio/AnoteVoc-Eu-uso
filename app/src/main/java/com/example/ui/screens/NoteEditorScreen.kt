@@ -14,6 +14,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,6 +79,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +93,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -97,6 +102,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -141,6 +147,11 @@ import java.util.Locale
 
 private val FONT_SIZES = listOf(17, 20, 24, 28)
 
+private data class ActiveBrush(
+    val kind: String, // "bg" | "color"
+    val hex: String?
+)
+
 @Composable
 fun NoteEditorScreen(
     note: Note,
@@ -175,6 +186,9 @@ fun NoteEditorScreen(
     var showColorSheet by remember { mutableStateOf(false) }
     var showHighlighterTray by remember { mutableStateOf(false) }
     var showTextColorTray by remember { mutableStateOf(false) }
+    var activeBrush by remember(note.id) { mutableStateOf<ActiveBrush?>(null) }
+    var beforeTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
+    var afterTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
     var showScanner by remember { mutableStateOf(false) }
     var showScanViewer by remember { mutableStateOf(false) }
     var showSetPassword by remember { mutableStateOf(false) }
@@ -454,6 +468,11 @@ fun NoteEditorScreen(
                 )
             }
             onUpdateBodyAndSpans(text, styled, "discrete", null)
+            activeBrush = null
+        } else if (text.isNotEmpty()) {
+            activeBrush = ActiveBrush(kind = "bg", hex = hex)
+        } else {
+            activeBrush = null
         }
         showHighlighterTray = false
     }
@@ -490,6 +509,11 @@ fun NoteEditorScreen(
                 )
             }
             onUpdateBodyAndSpans(text, styled, "discrete", null)
+            activeBrush = null
+        } else if (text.isNotEmpty()) {
+            activeBrush = ActiveBrush(kind = "color", hex = hex)
+        } else {
+            activeBrush = null
         }
         showTextColorTray = false
     }
@@ -929,6 +953,90 @@ fun NoteEditorScreen(
                     .navigationBarsPadding()
             ) {
                 if (isToolbarExpanded) {
+                    // Active Brush Mode Banner ("Passe o dedo no texto para pintar")
+                    AnimatedVisibility(
+                        visible = activeBrush != null && !showTextColorTray && !showHighlighterTray,
+                        enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+                    ) {
+                        val brush = activeBrush
+                        if (brush != null) {
+                            val swatchColor = when {
+                                brush.hex == null -> AnoteColors.TextSecondary
+                                brush.kind == "bg" -> RichTextSpans.parseHexColor(
+                                    HIGHLIGHT_COLOR_OPTIONS.firstOrNull { it.hex.equals(brush.hex, true) }?.inkHex ?: brush.hex
+                                ) ?: AnoteColors.AmberDark
+                                else -> RichTextSpans.parseHexColor(brush.hex) ?: AnoteColors.TextPrimary
+                            }
+                            val labelText = when {
+                                brush.hex == null && brush.kind == "bg" -> "Passe o dedo para remover marca-texto"
+                                brush.hex == null -> "Passe o dedo para remover cor da letra"
+                                brush.kind == "bg" -> "Passe o dedo no texto para marcar"
+                                else -> "Passe o dedo no texto para colorir"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AnoteColors.BgCard)
+                                    .border(0.5.dp, AnoteColors.Divider)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .testTag("brush_mode_banner"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor)
+                                )
+                                Text(
+                                    text = labelText,
+                                    fontSize = 12.sp,
+                                    color = AnoteColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Cores",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AnoteColors.AmberDark,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            if (brush.kind == "bg") {
+                                                showTextColorTray = false
+                                                showHighlighterTray = true
+                                            } else {
+                                                showHighlighterTray = false
+                                                showTextColorTray = true
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("brush_mode_colors_button")
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(AnoteColors.AmberDark)
+                                        .clickable { activeBrush = null }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .testTag("brush_mode_done_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Pronto",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Extendable Text Color Tray (opens upward above the toolbar)
                     AnimatedVisibility(
                         visible = showTextColorTray,
@@ -1139,7 +1247,9 @@ fun NoteEditorScreen(
                                 .testTag("toolbar_strikethrough_button")
                         )
 
-                        val activeTextColor = RichTextSpans.parseHexColor(typingStyle.color)
+                        val activeTextBrushHex = activeBrush?.takeIf { it.kind == "color" }?.hex
+                        val activeTextColor = RichTextSpans.parseHexColor(activeTextBrushHex ?: typingStyle.color)
+                        val isTextBrushActive = activeBrush?.kind == "color"
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -1147,14 +1257,24 @@ fun NoteEditorScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
                                     when {
+                                        isTextBrushActive -> (activeTextColor ?: AnoteColors.AmberDark).copy(alpha = 0.2f)
                                         showTextColorTray -> AnoteColors.AmberDark.copy(alpha = 0.14f)
                                         activeTextColor != null -> activeTextColor.copy(alpha = 0.12f)
                                         else -> Color.Transparent
                                     }
                                 )
+                                .then(
+                                    if (isTextBrushActive) {
+                                        Modifier.border(1.5.dp, activeTextColor ?: AnoteColors.AmberDark, RoundedCornerShape(8.dp))
+                                    } else Modifier
+                                )
                                 .clickable {
-                                    showHighlighterTray = false
-                                    showTextColorTray = !showTextColorTray
+                                    if (isTextBrushActive && !showTextColorTray) {
+                                        activeBrush = null
+                                    } else {
+                                        showHighlighterTray = false
+                                        showTextColorTray = !showTextColorTray
+                                    }
                                 }
                                 .testTag("toolbar_text_color_button"),
                             contentAlignment = Alignment.Center
@@ -1179,8 +1299,10 @@ fun NoteEditorScreen(
                             }
                         }
 
+                        val activeBgBrushHex = activeBrush?.takeIf { it.kind == "bg" }?.hex
+                        val isBgBrushActive = activeBrush?.kind == "bg"
                         val activeHighlightOption = HIGHLIGHT_COLOR_OPTIONS.firstOrNull {
-                            it.hex.equals(typingStyle.bg, ignoreCase = true)
+                            it.hex.equals(activeBgBrushHex ?: typingStyle.bg, ignoreCase = true)
                         }
                         val activeHighlightBg = activeHighlightOption?.let { RichTextSpans.parseHexColor(it.hex) }
                         val activeHighlightInk = activeHighlightOption?.let { RichTextSpans.parseHexColor(it.inkHex) }
@@ -1191,14 +1313,23 @@ fun NoteEditorScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
                                     when {
-                                        activeHighlightBg != null -> activeHighlightBg.copy(alpha = 0.75f)
-                                        showHighlighterTray -> AnoteColors.AmberDark.copy(alpha = 0.14f)
+                                        activeHighlightBg != null -> activeHighlightBg.copy(alpha = if (isBgBrushActive) 0.95f else 0.75f)
+                                        isBgBrushActive || showHighlighterTray -> AnoteColors.AmberDark.copy(alpha = 0.14f)
                                         else -> Color.Transparent
                                     }
                                 )
+                                .then(
+                                    if (isBgBrushActive) {
+                                        Modifier.border(1.5.dp, activeHighlightInk ?: AnoteColors.AmberDark, RoundedCornerShape(8.dp))
+                                    } else Modifier
+                                )
                                 .clickable {
-                                    showTextColorTray = false
-                                    showHighlighterTray = !showHighlighterTray
+                                    if (isBgBrushActive && !showHighlighterTray) {
+                                        activeBrush = null
+                                    } else {
+                                        showTextColorTray = false
+                                        showHighlighterTray = !showHighlighterTray
+                                    }
                                 }
                                 .testTag("toolbar_highlighter_button"),
                             contentAlignment = Alignment.Center
@@ -1286,6 +1417,7 @@ fun NoteEditorScreen(
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
+                                    activeBrush = null
                                     showTextColorTray = false
                                     showHighlighterTray = false
                                     showColorSheet = true
@@ -1307,6 +1439,7 @@ fun NoteEditorScreen(
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
+                                    activeBrush = null
                                     showTextColorTray = false
                                     showHighlighterTray = false
                                     isToolbarExpanded = false
@@ -1487,6 +1620,7 @@ fun NoteEditorScreen(
                             color = AnoteColors.TextPrimary
                         ),
                         cursorBrush = SolidColor(AnoteColors.AmberDark),
+                        onTextLayout = { beforeTextLayout = it },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = if (hasChecklist) 28.dp else 360.dp)
@@ -1496,6 +1630,34 @@ fun NoteEditorScreen(
                             }
                             .testTag("editor_body_input")
                     )
+                    val brush = activeBrush
+                    if (brush != null && beforeBodyText.isNotEmpty()) {
+                        BrushPaintOverlay(
+                            noteId = note.id,
+                            brush = brush,
+                            localText = beforeBodyText,
+                            globalOffset = 0,
+                            fullText = note.body,
+                            currentFullSpans = note.bodySpans,
+                            textLayout = beforeTextLayout,
+                            onPreviewLocalSpans = { localSpans ->
+                                bodyFieldValue = TextFieldValue(
+                                    annotatedString = RichTextSpans.toAnnotatedString(
+                                        body = beforeBodyText,
+                                        spans = localSpans,
+                                        defaultTextColor = defaultTextColor
+                                    ),
+                                    selection = bodyFieldValue.selection
+                                )
+                            },
+                            onCommitFullSpans = { finalFull ->
+                                onUpdateBodyAndSpans(note.body, finalFull, "discrete", null)
+                            },
+                            modifier = Modifier
+                                .matchParentSize()
+                                .testTag("editor_body_brush_overlay")
+                        )
+                    }
                 }
                 if (hasChecklist) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1714,6 +1876,7 @@ fun NoteEditorScreen(
                             color = AnoteColors.TextPrimary
                         ),
                         cursorBrush = SolidColor(AnoteColors.AmberDark),
+                        onTextLayout = { afterTextLayout = it },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 240.dp)
@@ -1723,6 +1886,34 @@ fun NoteEditorScreen(
                             }
                             .testTag(if (checklistSplitPos == 0) "editor_body_input" else "editor_body_after_input")
                     )
+                    val brush = activeBrush
+                    if (brush != null && afterBodyText.isNotEmpty()) {
+                        BrushPaintOverlay(
+                            noteId = note.id,
+                            brush = brush,
+                            localText = afterBodyText,
+                            globalOffset = checklistSplitPos,
+                            fullText = note.body,
+                            currentFullSpans = note.bodySpans,
+                            textLayout = afterTextLayout,
+                            onPreviewLocalSpans = { localSpans ->
+                                afterFieldValue = TextFieldValue(
+                                    annotatedString = RichTextSpans.toAnnotatedString(
+                                        body = afterBodyText,
+                                        spans = localSpans,
+                                        defaultTextColor = defaultTextColor
+                                    ),
+                                    selection = afterFieldValue.selection
+                                )
+                            },
+                            onCommitFullSpans = { finalFull ->
+                                onUpdateBodyAndSpans(note.body, finalFull, "discrete", null)
+                            },
+                            modifier = Modifier
+                                .matchParentSize()
+                                .testTag("editor_body_after_brush_overlay")
+                        )
+                    }
                 }
             }
 
@@ -1971,6 +2162,141 @@ fun NoteEditorScreen(
             }
         }
     }
+}
+
+@Composable
+private fun BrushPaintOverlay(
+    noteId: String,
+    brush: ActiveBrush,
+    localText: String,
+    globalOffset: Int,
+    fullText: String,
+    currentFullSpans: List<BodySpan>?,
+    textLayout: TextLayoutResult?,
+    onPreviewLocalSpans: (List<BodySpan>?) -> Unit,
+    onCommitFullSpans: (List<BodySpan>?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestBrush by rememberUpdatedState(brush)
+    val latestLocalText by rememberUpdatedState(localText)
+    val latestGlobalOffset by rememberUpdatedState(globalOffset)
+    val latestFullText by rememberUpdatedState(fullText)
+    val latestFullSpans by rememberUpdatedState(currentFullSpans)
+    val latestLayout by rememberUpdatedState(textLayout)
+    val latestPreview by rememberUpdatedState(onPreviewLocalSpans)
+    val latestCommit by rememberUpdatedState(onCommitFullSpans)
+
+    Box(
+        modifier = modifier.pointerInput(noteId, globalOffset) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val layout = latestLayout ?: return@awaitEachGesture
+                val local = latestLocalText
+                if (local.isEmpty()) return@awaitEachGesture
+                if (down.position.y > layout.size.height + 36f) return@awaitEachGesture
+
+                down.consume()
+                val full = latestFullText
+                val baseSpans = latestFullSpans
+                val offsetBase = latestGlobalOffset
+                val active = latestBrush
+                val anchor = layout.getOffsetForPosition(down.position).coerceIn(0, local.length)
+                var lastRangeStart = anchor
+                var lastRangeEnd = anchor
+                var moved = false
+                val touchSlop = viewConfiguration.touchSlop
+
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                    if (change == null || !change.pressed) {
+                        if (change != null && change.changedToUpIgnoreConsumed()) {
+                            change.consume()
+                        }
+                        break
+                    }
+                    change.consume()
+                    if ((change.position - down.position).getDistance() > touchSlop) {
+                        moved = true
+                    }
+                    val current = layout.getOffsetForPosition(change.position).coerceIn(0, local.length)
+                    val rStart = minOf(anchor, current)
+                    val rEnd = maxOf(anchor, current)
+                    if (rStart != lastRangeStart || rEnd != lastRangeEnd) {
+                        lastRangeStart = rStart
+                        lastRangeEnd = rEnd
+                        if (rEnd > rStart) {
+                            val previewFull = RichTextSpans.styleRange(
+                                baseSpans,
+                                full,
+                                offsetBase + rStart,
+                                offsetBase + rEnd,
+                                active.kind,
+                                active.hex
+                            )
+                            val previewLocal = RichTextSpans.sliceRange(
+                                previewFull,
+                                full,
+                                offsetBase,
+                                offsetBase + local.length
+                            )
+                            latestPreview(previewLocal)
+                        } else {
+                            val origLocal = RichTextSpans.sliceRange(
+                                baseSpans,
+                                full,
+                                offsetBase,
+                                offsetBase + local.length
+                            )
+                            latestPreview(origLocal)
+                        }
+                    }
+                }
+
+                val finalStart: Int
+                val finalEnd: Int
+                if (lastRangeEnd > lastRangeStart) {
+                    finalStart = lastRangeStart
+                    finalEnd = lastRangeEnd
+                } else if (!moved) {
+                    val probe = if (anchor >= local.length) (local.length - 1).coerceAtLeast(0) else anchor
+                    if (probe in local.indices && !local[probe].isWhitespace()) {
+                        var ws = probe
+                        while (ws > 0 && !local[ws - 1].isWhitespace()) ws--
+                        var we = probe + 1
+                        while (we < local.length && !local[we].isWhitespace()) we++
+                        finalStart = ws
+                        finalEnd = we
+                    } else {
+                        finalStart = anchor
+                        finalEnd = anchor
+                    }
+                } else {
+                    finalStart = anchor
+                    finalEnd = anchor
+                }
+
+                if (finalEnd > finalStart) {
+                    val finalFull = RichTextSpans.styleRange(
+                        baseSpans,
+                        full,
+                        offsetBase + finalStart,
+                        offsetBase + finalEnd,
+                        active.kind,
+                        active.hex
+                    )
+                    val finalLocal = RichTextSpans.sliceRange(
+                        finalFull,
+                        full,
+                        offsetBase,
+                        offsetBase + local.length
+                    )
+                    latestPreview(finalLocal)
+                    latestCommit(finalFull)
+                }
+            }
+        }
+    )
 }
 
 @Composable

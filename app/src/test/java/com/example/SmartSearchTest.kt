@@ -999,4 +999,111 @@ class SmartSearchTest {
         val chkBounds4 = composeRule.onNodeWithTag("checklist_section").fetchSemanticsNode().boundsInRoot
         assertTrue(chkBounds4.top >= beforeBounds4.bottom - 1f)
     }
+
+    @Test
+    fun `NoteEditorScreen brush mode lets user pick highlighter or text color first and paint by swiping over text`() {
+        var noteState by mutableStateOf(
+            Note(
+                id = "note-brush-1",
+                folderId = "notas",
+                title = "Pincel",
+                body = "Marcar esta frase importante aqui",
+                updatedAt = "2026-12-04T10:00:00Z",
+                timeFormatted = "10:00"
+            )
+        )
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = noteState,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = false,
+                    canRedo = false,
+                    editorRevision = 0,
+                    onBack = {},
+                    onUpdateTitle = { noteState = noteState.copy(title = it) },
+                    onUpdateBodyAndSpans = { body, spans, _, _ ->
+                        noteState = noteState.copy(body = body, bodySpans = spans)
+                    },
+                    onUpdateFormat = { noteState = noteState.copy(format = it) },
+                    onUpdatePageBackground = {},
+                    onUpdatePageColor = {},
+                    onUpdateChecklist = { _, _ -> },
+                    onUpdateTable = {},
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onShowToast = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // 1. Pick highlighter color first (no pre-selection) -> activates brush mode
+        composeRule.onNodeWithTag("toolbar_highlighter_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("highlighter_color_option_0").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("brush_mode_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_body_brush_overlay").assertIsDisplayed()
+
+        // Drag horizontally near top line of body text to paint live without prior selection
+        composeRule.onNodeWithTag("editor_body_brush_overlay").performTouchInput {
+            val start = androidx.compose.ui.geometry.Offset(left + 6f, top + 12f)
+            val end = androidx.compose.ui.geometry.Offset(left + 140f, top + 12f)
+            down(start)
+            moveTo(end)
+            up()
+        }
+        composeRule.waitForIdle()
+
+        val highlighted = noteState.bodySpans
+        assertTrue(
+            "Expected at least one highlighted span after dragging over text, got $highlighted",
+            highlighted?.any { it.bg == "#FEF08A" } == true
+        )
+
+        // Exit highlighter brush mode using "Pronto"
+        composeRule.onNodeWithTag("brush_mode_done_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("brush_mode_banner").assertDoesNotExist()
+        composeRule.onNodeWithTag("editor_body_brush_overlay").assertDoesNotExist()
+
+        // 2. Pick text color first (no pre-selection) -> activates text color brush mode
+        composeRule.onNodeWithTag("toolbar_text_color_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("text_color_option_2").performClick() // Azul #2563EB
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("brush_mode_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_body_brush_overlay").performTouchInput {
+            val start = androidx.compose.ui.geometry.Offset(left + 6f, top + 12f)
+            val end = androidx.compose.ui.geometry.Offset(left + 120f, top + 12f)
+            down(start)
+            moveTo(end)
+            up()
+        }
+        composeRule.waitForIdle()
+
+        val colored = noteState.bodySpans
+        assertTrue(
+            "Expected blue text span after dragging in text-color brush mode, got $colored",
+            colored?.any { it.color == "#2563EB" } == true
+        )
+
+        // Tapping active toolbar_text_color_button again also exits brush mode
+        composeRule.onNodeWithTag("toolbar_text_color_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("brush_mode_banner").assertDoesNotExist()
+    }
 }
