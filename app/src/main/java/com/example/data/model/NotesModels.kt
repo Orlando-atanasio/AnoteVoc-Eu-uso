@@ -36,9 +36,11 @@ data class InlineFormatState(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val underline: Boolean = false,
-    val strikethrough: Boolean = false
+    val strikethrough: Boolean = false,
+    val color: String? = null,
+    val bg: String? = null
 ) {
-    fun hasAny(): Boolean = bold || italic || underline || strikethrough
+    fun hasAny(): Boolean = bold || italic || underline || strikethrough || color != null || bg != null
 
     fun isActive(kind: String): Boolean = when (kind) {
         "bold" -> bold

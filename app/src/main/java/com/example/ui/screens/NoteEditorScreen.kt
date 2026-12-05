@@ -5,6 +5,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,8 +48,10 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FormatColorReset
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.IosShare
@@ -115,9 +122,10 @@ import com.example.data.model.NoteFormat
 import com.example.data.model.TableData
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.CameraCaptureModal
-import com.example.ui.components.HighlighterColorSheet
+import com.example.ui.components.HIGHLIGHT_COLOR_OPTIONS
 import com.example.ui.components.PasscodePromptDialog
 import com.example.ui.components.SetPasswordSheet
+import com.example.ui.components.TEXT_COLOR_OPTIONS
 import com.example.ui.components.TableEditorCard
 import com.example.ui.components.TextColorSheet
 import com.example.ui.theme.AnoteColors
@@ -165,9 +173,8 @@ fun NoteEditorScreen(
 
     var showActionMenu by remember { mutableStateOf(false) }
     var showColorSheet by remember { mutableStateOf(false) }
-    var showHighlighterSheet by remember { mutableStateOf(false) }
-    var colorScope by remember { mutableStateOf("selection") }
-    var colorHint by remember { mutableStateOf("") }
+    var showHighlighterTray by remember { mutableStateOf(false) }
+    var showTextColorTray by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var showScanViewer by remember { mutableStateOf(false) }
     var showSetPassword by remember { mutableStateOf(false) }
@@ -413,6 +420,78 @@ fun NoteEditorScreen(
         } else {
             typingStyle = typingStyle.toggled(kind)
         }
+    }
+
+    fun applyHighlightColor(hex: String?) {
+        val text = note.body
+        val (selStart, selEnd) = activeFullSelection()
+        typingStyle = typingStyle.copy(bg = hex)
+        if (selEnd > selStart && text.isNotEmpty()) {
+            val styled = RichTextSpans.styleRange(note.bodySpans, text, selStart, selEnd, "bg", hex)
+            if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
+                val sliceAfter = RichTextSpans.sliceRange(styled, text, checklistSplitPos, text.length)
+                afterFieldValue = TextFieldValue(
+                    annotatedString = RichTextSpans.toAnnotatedString(
+                        body = afterBodyText,
+                        spans = sliceAfter,
+                        defaultTextColor = defaultTextColor
+                    ),
+                    selection = afterFieldValue.selection
+                )
+            } else {
+                val sliceBefore = if (hasChecklist) {
+                    RichTextSpans.sliceRange(styled, text, 0, checklistSplitPos)
+                } else {
+                    styled
+                }
+                bodyFieldValue = TextFieldValue(
+                    annotatedString = RichTextSpans.toAnnotatedString(
+                        body = beforeBodyText,
+                        spans = sliceBefore,
+                        defaultTextColor = defaultTextColor
+                    ),
+                    selection = bodyFieldValue.selection
+                )
+            }
+            onUpdateBodyAndSpans(text, styled, "discrete", null)
+        }
+        showHighlighterTray = false
+    }
+
+    fun applyTextColor(hex: String?) {
+        val text = note.body
+        val (selStart, selEnd) = activeFullSelection()
+        typingStyle = typingStyle.copy(color = hex)
+        if (selEnd > selStart && text.isNotEmpty()) {
+            val styled = RichTextSpans.styleRange(note.bodySpans, text, selStart, selEnd, "color", hex)
+            if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
+                val sliceAfter = RichTextSpans.sliceRange(styled, text, checklistSplitPos, text.length)
+                afterFieldValue = TextFieldValue(
+                    annotatedString = RichTextSpans.toAnnotatedString(
+                        body = afterBodyText,
+                        spans = sliceAfter,
+                        defaultTextColor = defaultTextColor
+                    ),
+                    selection = afterFieldValue.selection
+                )
+            } else {
+                val sliceBefore = if (hasChecklist) {
+                    RichTextSpans.sliceRange(styled, text, 0, checklistSplitPos)
+                } else {
+                    styled
+                }
+                bodyFieldValue = TextFieldValue(
+                    annotatedString = RichTextSpans.toAnnotatedString(
+                        body = beforeBodyText,
+                        spans = sliceBefore,
+                        defaultTextColor = defaultTextColor
+                    ),
+                    selection = bodyFieldValue.selection
+                )
+            }
+            onUpdateBodyAndSpans(text, styled, "discrete", null)
+        }
+        showTextColorTray = false
     }
 
     fun applyListEnterContinuation(oldText: String, newText: String, newCursor: Int): Pair<String, Int>? {
@@ -850,6 +929,152 @@ fun NoteEditorScreen(
                     .navigationBarsPadding()
             ) {
                 if (isToolbarExpanded) {
+                    // Extendable Text Color Tray (opens upward above the toolbar)
+                    AnimatedVisibility(
+                        visible = showTextColorTray,
+                        enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AnoteColors.BgAccessory.copy(alpha = 0.97f))
+                                .testTag("text_color_tray")
+                        ) {
+                            HorizontalDivider(color = AnoteColors.TextTertiary.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                TEXT_COLOR_OPTIONS.forEachIndexed { idx, option ->
+                                    val dotColor = RichTextSpans.parseHexColor(option.hex) ?: Color.Black
+                                    val isSelected = typingStyle.color.equals(option.hex, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (isSelected) AnoteColors.AmberDark.copy(alpha = 0.14f)
+                                                else Color.Transparent
+                                            )
+                                            .clickable { applyTextColor(option.hex) }
+                                            .testTag("text_color_option_$idx"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .shadow(1.5.dp, CircleShape)
+                                                .clip(CircleShape)
+                                                .background(dotColor)
+                                                .border(
+                                                    width = if (isSelected) 2.5.dp else 1.5.dp,
+                                                    color = if (isSelected) AnoteColors.AmberDark else Color.White,
+                                                    shape = CircleShape
+                                                )
+                                                .semantics { contentDescription = "Cor da letra ${option.name}" }
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(AnoteColors.BgCard)
+                                        .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
+                                        .clickable { applyTextColor(null) }
+                                        .testTag("text_color_clear_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FormatColorReset,
+                                        contentDescription = "Cor padrão da letra",
+                                        tint = AnoteColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Extendable Highlighter Color Pencils Tray (opens upward above the toolbar)
+                    AnimatedVisibility(
+                        visible = showHighlighterTray,
+                        enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AnoteColors.BgAccessory.copy(alpha = 0.97f))
+                                .testTag("highlighter_color_tray")
+                        ) {
+                            HorizontalDivider(color = AnoteColors.TextTertiary.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                HIGHLIGHT_COLOR_OPTIONS.forEachIndexed { idx, option ->
+                                    val bgColor = RichTextSpans.parseHexColor(option.hex) ?: Color.Yellow
+                                    val inkColor = RichTextSpans.parseHexColor(option.inkHex) ?: AnoteColors.TextPrimary
+                                    val isSelected = typingStyle.bg.equals(option.hex, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(bgColor.copy(alpha = if (isSelected) 0.95f else 0.55f))
+                                            .border(
+                                                width = if (isSelected) 1.5.dp else 1.dp,
+                                                color = if (isSelected) AnoteColors.TextPrimary else inkColor.copy(alpha = 0.35f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable { applyHighlightColor(option.hex) }
+                                            .testTag("highlighter_color_option_$idx"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_highlighter),
+                                            contentDescription = "Marca-texto ${option.name}",
+                                            tint = inkColor,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(AnoteColors.BgCard)
+                                        .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
+                                        .clickable { applyHighlightColor(null) }
+                                        .testTag("highlighter_clear_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FormatColorReset,
+                                        contentDescription = "Limpar marca-texto",
+                                        tint = AnoteColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Keyboard Accessory Expanded Bar
                     HorizontalDivider(color = AnoteColors.TextTertiary)
                     Row(
@@ -914,14 +1139,66 @@ fun NoteEditorScreen(
                                 .testTag("toolbar_strikethrough_button")
                         )
 
+                        val activeTextColor = RichTextSpans.parseHexColor(typingStyle.color)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when {
+                                        showTextColorTray -> AnoteColors.AmberDark.copy(alpha = 0.14f)
+                                        activeTextColor != null -> activeTextColor.copy(alpha = 0.12f)
+                                        else -> Color.Transparent
+                                    }
+                                )
                                 .clickable {
-                                    colorHint = ""
-                                    showHighlighterSheet = true
+                                    showHighlighterTray = false
+                                    showTextColorTray = !showTextColorTray
+                                }
+                                .testTag("toolbar_text_color_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Cor da letra",
+                                    tint = activeTextColor ?: if (showTextColorTray) AnoteColors.AmberDark else AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(16.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(activeTextColor ?: AnoteColors.TextPrimary.copy(alpha = 0.75f))
+                                )
+                            }
+                        }
+
+                        val activeHighlightOption = HIGHLIGHT_COLOR_OPTIONS.firstOrNull {
+                            it.hex.equals(typingStyle.bg, ignoreCase = true)
+                        }
+                        val activeHighlightBg = activeHighlightOption?.let { RichTextSpans.parseHexColor(it.hex) }
+                        val activeHighlightInk = activeHighlightOption?.let { RichTextSpans.parseHexColor(it.inkHex) }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when {
+                                        activeHighlightBg != null -> activeHighlightBg.copy(alpha = 0.75f)
+                                        showHighlighterTray -> AnoteColors.AmberDark.copy(alpha = 0.14f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .clickable {
+                                    showTextColorTray = false
+                                    showHighlighterTray = !showHighlighterTray
                                 }
                                 .testTag("toolbar_highlighter_button"),
                             contentAlignment = Alignment.Center
@@ -929,7 +1206,11 @@ fun NoteEditorScreen(
                             Icon(
                                 painter = painterResource(R.drawable.ic_highlighter),
                                 contentDescription = "Marca-texto",
-                                tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                tint = when {
+                                    activeHighlightInk != null -> activeHighlightInk
+                                    showHighlighterTray -> AnoteColors.AmberDark
+                                    else -> AnoteColors.TextPrimary.copy(alpha = 0.85f)
+                                },
                                 modifier = Modifier.size(21.dp)
                             )
                         }
@@ -1005,7 +1286,8 @@ fun NoteEditorScreen(
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    colorHint = ""
+                                    showTextColorTray = false
+                                    showHighlighterTray = false
                                     showColorSheet = true
                                 }
                                 .testTag("toolbar_color_button"),
@@ -1013,7 +1295,7 @@ fun NoteEditorScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Palette,
-                                contentDescription = "Cores da nota e do papel",
+                                contentDescription = "Papéis da nota",
                                 tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
                                 modifier = Modifier.size(21.dp)
                             )
@@ -1024,7 +1306,11 @@ fun NoteEditorScreen(
                                 .weight(0.85f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { isToolbarExpanded = false }
+                                .clickable {
+                                    showTextColorTray = false
+                                    showHighlighterTray = false
+                                    isToolbarExpanded = false
+                                }
                                 .testTag("toolbar_collapse_button"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1074,11 +1360,8 @@ fun NoteEditorScreen(
                         IconButton(onClick = { openScannerWithPermission() }) {
                             Icon(Icons.Filled.CameraAlt, contentDescription = "Abrir câmera", tint = AnoteColors.AmberDark)
                         }
-                        IconButton(onClick = {
-                            colorHint = ""
-                            showColorSheet = true
-                        }) {
-                            Icon(Icons.Filled.Palette, contentDescription = "Cores da nota e do papel", tint = AnoteColors.AmberDark)
+                        IconButton(onClick = { showColorSheet = true }) {
+                            Icon(Icons.Filled.Palette, contentDescription = "Papéis da nota", tint = AnoteColors.AmberDark)
                         }
                         IconButton(onClick = onNewNote) {
                             Icon(Icons.Filled.EditNote, contentDescription = "Criar nova nota", tint = AnoteColors.AmberDark, modifier = Modifier.size(28.dp))
@@ -1521,142 +1804,15 @@ fun NoteEditorScreen(
         }
     }
 
-    // Color & Highlight Sheet
+    // Page / Paper Color Sheet
     if (showColorSheet) {
         TextColorSheet(
-            scope = colorScope,
-            hint = colorHint,
             pageColor = note.pageColor,
-            onScopeChange = {
-                colorScope = it
-                colorHint = ""
-            },
-            onPick = { kind, hex ->
-                colorHint = ""
-                val text = note.body
-                if (colorScope == "all") {
-                    val src = if (!note.bodySpans.isNullOrEmpty()) note.bodySpans
-                    else if (text.isNotEmpty()) listOf(BodySpan(text)) else emptyList()
-                    if (src.isEmpty()) {
-                        colorHint = "Escreva algo na nota primeiro."
-                    } else {
-                        val updated = src.map { s ->
-                            if (kind == "color") s.copy(color = hex) else s.copy(bg = hex)
-                        }
-                        onUpdateBodyAndSpans(text, RichTextSpans.mergeSpans(updated), "discrete", null)
-                        showColorSheet = false
-                    }
-                } else {
-                    val (selStart, selEnd) = activeFullSelection()
-                    if (selEnd <= selStart) {
-                        colorHint = "Selecione um trecho no texto e toque na cor."
-                    } else {
-                        val styled = RichTextSpans.styleRange(
-                            note.bodySpans, text, selStart, selEnd, kind, hex
-                        )
-                        onUpdateBodyAndSpans(text, styled, "discrete", null)
-                        showColorSheet = false
-                    }
-                }
-            },
-            onClear = {
-                colorHint = ""
-                val text = note.body
-                if (colorScope == "all") {
-                    val clearedAll = note.bodySpans
-                        ?.map { it.copy(color = null) }
-                        ?.let { RichTextSpans.mergeSpans(it) }
-                        ?.takeIf { list -> list.any { it.hasAnyStyle() } }
-                    onUpdateBodyAndSpans(text, clearedAll, "discrete", null)
-                    showColorSheet = false
-                } else {
-                    val (selStart, selEnd) = activeFullSelection()
-                    if (selEnd <= selStart) {
-                        colorHint = "Selecione um trecho no texto para limpar."
-                    } else {
-                        val cleared = RichTextSpans.styleRange(
-                            note.bodySpans, text, selStart, selEnd, "color", null
-                        )
-                        val hasStyles = cleared?.any { it.hasAnyStyle() } == true
-                        onUpdateBodyAndSpans(text, if (hasStyles) cleared else null, "discrete", null)
-                        showColorSheet = false
-                    }
-                }
-            },
             onPickPage = { hex ->
                 onUpdatePageColor(hex)
                 showColorSheet = false
             },
-            onDismiss = {
-                showColorSheet = false
-                colorHint = ""
-            }
-        )
-    }
-
-    // Highlighter Sheet (Marca-texto)
-    if (showHighlighterSheet) {
-        HighlighterColorSheet(
-            scope = colorScope,
-            hint = colorHint,
-            onScopeChange = {
-                colorScope = it
-                colorHint = ""
-            },
-            onPickHighlight = { hex ->
-                colorHint = ""
-                val text = note.body
-                if (colorScope == "all") {
-                    val src = if (!note.bodySpans.isNullOrEmpty()) note.bodySpans
-                    else if (text.isNotEmpty()) listOf(BodySpan(text)) else emptyList()
-                    if (src.isEmpty()) {
-                        colorHint = "Escreva algo na nota primeiro."
-                    } else {
-                        val updated = src.map { s -> s.copy(bg = hex) }
-                        onUpdateBodyAndSpans(text, RichTextSpans.mergeSpans(updated), "discrete", null)
-                        showHighlighterSheet = false
-                    }
-                } else {
-                    val (selStart, selEnd) = activeFullSelection()
-                    if (selEnd <= selStart) {
-                        colorHint = "Selecione um trecho no texto para marcar."
-                    } else {
-                        val styled = RichTextSpans.styleRange(
-                            note.bodySpans, text, selStart, selEnd, "bg", hex
-                        )
-                        onUpdateBodyAndSpans(text, styled, "discrete", null)
-                        showHighlighterSheet = false
-                    }
-                }
-            },
-            onClearHighlight = {
-                colorHint = ""
-                val text = note.body
-                if (colorScope == "all") {
-                    val clearedAll = note.bodySpans
-                        ?.map { it.copy(bg = null) }
-                        ?.let { RichTextSpans.mergeSpans(it) }
-                        ?.takeIf { list -> list.any { it.hasAnyStyle() } }
-                    onUpdateBodyAndSpans(text, clearedAll, "discrete", null)
-                    showHighlighterSheet = false
-                } else {
-                    val (selStart, selEnd) = activeFullSelection()
-                    if (selEnd <= selStart) {
-                        colorHint = "Selecione um trecho no texto para limpar."
-                    } else {
-                        val cleared = RichTextSpans.styleRange(
-                            note.bodySpans, text, selStart, selEnd, "bg", null
-                        )
-                        val hasStyles = cleared?.any { it.hasAnyStyle() } == true
-                        onUpdateBodyAndSpans(text, if (hasStyles) cleared else null, "discrete", null)
-                        showHighlighterSheet = false
-                    }
-                }
-            },
-            onDismiss = {
-                showHighlighterSheet = false
-                colorHint = ""
-            }
+            onDismiss = { showColorSheet = false }
         )
     }
 

@@ -180,6 +180,7 @@ class MainActivitySmokeTest {
         composeRule.onNodeWithTag("toolbar_italic_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_underline_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_strikethrough_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar_text_color_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_highlighter_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_numbered_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar_checklist_button").assertIsDisplayed()
@@ -204,31 +205,41 @@ class MainActivitySmokeTest {
         composeRule.onNodeWithTag("toolbar_numbered_button").performClick()
         composeRule.waitForIdle()
 
-        // Pencil highlighter button opens dedicated Marca-texto color picker
-        composeRule.onNodeWithTag("toolbar_highlighter_button").performClick()
+        // Text color button extends text color dots upward above the toolbar and auto-closes on pick
+        composeRule.onNodeWithTag("toolbar_text_color_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5000) {
-            composeRule.onAllNodesWithTag("highlighter_sheet_title").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("text_color_tray").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("highlighter_sheet_title").assertIsDisplayed()
-        composeRule.onNodeWithTag("highlighter_scope_all_button")
-            .performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("highlighter_color_option_0")
-            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithTag("text_color_tray").assertIsDisplayed()
+        composeRule.onNodeWithTag("text_color_option_2").performClick()
         composeRule.waitUntil(timeoutMillis = 5000) {
-            composeRule.onAllNodesWithTag("highlighter_sheet_title").fetchSemanticsNodes().isEmpty()
+            composeRule.onAllNodesWithTag("text_color_tray").fetchSemanticsNodes().isEmpty()
         }
         composeRule.waitForIdle()
 
-        // Palette opens color/paper sheet with Letra and Página only (no Marca-texto inside)
-        composeRule.onNodeWithTag("toolbar_color_button").performClick()
+        // Highlighter button extends colored highlighter pencils upward above the toolbar (no modal box)
+        composeRule.onNodeWithTag("toolbar_highlighter_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5000) {
-            composeRule.onAllNodesWithTag("text_color_sheet_title").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("highlighter_color_tray").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Letra").assertIsDisplayed()
+        composeRule.onNodeWithTag("highlighter_sheet_title").assertDoesNotExist()
+        composeRule.onNodeWithTag("highlighter_color_tray").assertIsDisplayed()
+        composeRule.onNodeWithTag("highlighter_color_option_0").performClick()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("highlighter_color_tray").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Palette opens paper/page sheet only (no Letra or Marca-texto inside)
+        composeRule.onNodeWithTag("toolbar_color_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithTag("page_paper_sheet_title").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Página").assertIsDisplayed()
+        composeRule.onNodeWithText("Letra").assertDoesNotExist()
         composeRule.onNodeWithText("Marca-texto").assertDoesNotExist()
     }
 }

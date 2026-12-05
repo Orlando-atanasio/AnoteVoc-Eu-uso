@@ -92,8 +92,8 @@ object RichTextSpans {
             out.add(
                 BodySpan(
                     text = inserted,
-                    color = inherited?.color,
-                    bg = inherited?.bg,
+                    color = if (typingStyle != null) typingStyle.color else inherited?.color,
+                    bg = if (typingStyle != null) typingStyle.bg else inherited?.bg,
                     bold = if (typingStyle != null) typingStyle.bold.takeIf { it } else inherited?.bold?.takeIf { it },
                     italic = if (typingStyle != null) typingStyle.italic.takeIf { it } else inherited?.italic?.takeIf { it },
                     underline = if (typingStyle != null) typingStyle.underline.takeIf { it } else inherited?.underline?.takeIf { it },
@@ -297,11 +297,15 @@ object RichTextSpans {
         if (max > min) {
             val selected = sliceSpans(spans, min, max)
             if (selected.isEmpty()) return InlineFormatState()
+            val commonColor = selected.map { it.color }.distinct().singleOrNull()
+            val commonBg = selected.map { it.bg }.distinct().singleOrNull()
             return InlineFormatState(
                 bold = selected.all { it.bold == true },
                 italic = selected.all { it.italic == true },
                 underline = selected.all { it.underline == true },
-                strikethrough = selected.all { it.strikethrough == true }
+                strikethrough = selected.all { it.strikethrough == true },
+                color = commonColor,
+                bg = commonBg
             )
         }
         val probeIndex = if (min > 0) min - 1 else 0
@@ -310,7 +314,9 @@ object RichTextSpans {
             bold = sp.bold == true,
             italic = sp.italic == true,
             underline = sp.underline == true,
-            strikethrough = sp.strikethrough == true
+            strikethrough = sp.strikethrough == true,
+            color = sp.color,
+            bg = sp.bg
         )
     }
 
