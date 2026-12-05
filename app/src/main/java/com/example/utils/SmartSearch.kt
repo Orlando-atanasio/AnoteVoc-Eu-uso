@@ -91,12 +91,14 @@ object SmartSearch {
                         note.checklist?.forEach { item ->
                             if (item.text.isNotBlank()) add(item.text)
                         }
-                        note.table?.headers?.forEach { header ->
-                            if (header.isNotBlank()) add(header)
-                        }
-                        note.table?.rows?.forEach { row ->
-                            row.forEach { cell ->
-                                if (cell.isNotBlank()) add(cell)
+                        note.resolvedTables().forEach { tbl ->
+                            tbl.headers.forEach { header ->
+                                if (header.isNotBlank()) add(header)
+                            }
+                            tbl.rows.forEach { row ->
+                                row.forEach { cell ->
+                                    if (cell.isNotBlank()) add(cell)
+                                }
                             }
                         }
                     }

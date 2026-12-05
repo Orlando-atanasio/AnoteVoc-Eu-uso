@@ -260,25 +260,41 @@ object BackupManager {
                 )
             }
 
-            val table = o.get("table")?.takeIf { it.isJsonObject }?.asJsonObject?.let { to ->
+            val parsedTables = o.get("tables")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { te ->
+                if (!te.isJsonObject) return@mapNotNull null
+                try {
+                    gson.fromJson(te, TableData::class.java)
+                } catch (_: Exception) {
+                    null
+                }
+            }?.takeIf { it.isNotEmpty() }
+
+            val singleTable = o.get("table")?.takeIf { it.isJsonObject }?.asJsonObject?.let { to ->
                 try {
                     gson.fromJson(to, TableData::class.java)
                 } catch (_: Exception) {
                     null
                 }
             }
+            val table = parsedTables?.firstOrNull() ?: singleTable
 
             val format = o.get("format")?.takeIf { it.isJsonObject }?.asJsonObject?.let { fo ->
                 val h = fo.optString("hierarchy")
                 val validHierarchy = if (h != null && h in listOf("title", "heading", "subheading", "body")) h else "body"
                 val checklistPos = fo.optInt("checklistPosition")?.takeIf { it >= 0 }
+                val tablePos = fo.optInt("tablePosition")?.takeIf { it >= 0 }
+                val beforeChk = if (fo.has("tableBeforeChecklist") && !fo.get("tableBeforeChecklist").isJsonNull) {
+                    fo.optBoolean("tableBeforeChecklist", false)
+                } else null
                 NoteFormat(
                     hierarchy = validHierarchy,
                     bold = fo.optBoolean("bold", false),
                     italic = fo.optBoolean("italic", false),
                     underline = fo.optBoolean("underline", false),
                     strikethrough = fo.optBoolean("strikethrough", false),
-                    checklistPosition = checklistPos
+                    checklistPosition = checklistPos,
+                    tablePosition = tablePos,
+                    tableBeforeChecklist = beforeChk
                 )
             }
 
@@ -333,7 +349,8 @@ object BackupManager {
                 format = format,
                 bodySpans = bodySpans,
                 pageBackground = if (o.optString("pageBackground") == "lines") "lines" else null,
-                pageColor = o.optString("pageColor")?.takeIf { hexRegex.matches(it) }
+                pageColor = o.optString("pageColor")?.takeIf { hexRegex.matches(it) },
+                tables = parsedTables
             )
         }
     }

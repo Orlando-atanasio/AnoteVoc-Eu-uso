@@ -74,7 +74,9 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -112,6 +114,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -151,6 +155,51 @@ private data class ActiveBrush(
     val hex: String?
 )
 
+private sealed interface EditorBlock {
+    val key: String
+    val sortPos: Int
+    val groupRank: Int
+    val orderKey: Int
+
+    data class ChecklistBlock(
+        override val sortPos: Int
+    ) : EditorBlock {
+        override val key: String = "checklist"
+        override val groupRank: Int = 1
+        override val orderKey: Int = 0
+    }
+
+    data class TableBlock(
+        val table: TableData,
+        val tableIndex: Int,
+        override val sortPos: Int,
+        val beforeChecklist: Boolean
+    ) : EditorBlock {
+        override val key: String = "table_${table.id}"
+        override val groupRank: Int = if (beforeChecklist) 0 else 2
+        override val orderKey: Int = tableIndex
+    }
+}
+
+private data class BodySlotDescriptor(
+    val key: String,
+    val globalStart: Int,
+    val globalEnd: Int,
+    val blockBoundaryIndex: Int,
+    val testTagName: String,
+    val brushTestTagName: String,
+    val minHeight: Dp,
+    val showPlaceholder: Boolean,
+    val topSpacer: Boolean = false,
+    val bottomSpacer: Boolean = false
+) {
+    fun localText(fullBody: String): String {
+        val safeStart = globalStart.coerceIn(0, fullBody.length)
+        val safeEnd = globalEnd.coerceIn(safeStart, fullBody.length)
+        return fullBody.substring(safeStart, safeEnd)
+    }
+}
+
 @Composable
 fun NoteEditorScreen(
     note: Note,
@@ -161,12 +210,12 @@ fun NoteEditorScreen(
     editorRevision: Int,
     onBack: () -> Unit,
     onUpdateTitle: (String) -> Unit,
-    onUpdateBodyAndSpans: (String, List<BodySpan>?, String, Int?) -> Unit,
+    onUpdateBodyAndSpans: (String, List<BodySpan>?, String, Int?, Int?) -> Unit,
     onUpdateFormat: (NoteFormat) -> Unit,
     onUpdatePageBackground: (String?) -> Unit,
     onUpdatePageColor: (String?) -> Unit,
     onUpdateChecklist: (List<ChecklistItem>?, Int?) -> Unit,
-    onUpdateTable: (TableData?) -> Unit,
+    onUpdateTable: (TableData?, String, Int?, Boolean?) -> Unit,
     onAttachScan: (String?) -> Unit,
     onTogglePin: () -> Unit,
     onLockNoteWithPassword: (password: String, hint: String) -> Unit,
@@ -176,7 +225,9 @@ fun NoteEditorScreen(
     onNewNote: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    onUpdateBodyWithTables: ((String, List<BodySpan>?, String, Int?, List<TableData>?) -> Unit)? = null,
+    onUpdateTables: ((List<TableData>, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -186,8 +237,7 @@ fun NoteEditorScreen(
     var showHighlighterTray by remember { mutableStateOf(false) }
     var showTextColorTray by remember { mutableStateOf(false) }
     var activeBrush by remember(note.id) { mutableStateOf<ActiveBrush?>(null) }
-    var beforeTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
-    var afterTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
+    val slotTextLayouts = remember(note.id) { mutableStateMapOf<String, TextLayoutResult>() }
     var showScanner by remember { mutableStateOf(false) }
     var showScanViewer by remember { mutableStateOf(false) }
     var showSetPassword by remember { mutableStateOf(false) }
@@ -231,33 +281,113 @@ fun NoteEditorScreen(
     val checklistFocusRequesters = remember(note.id) { mutableMapOf<String, FocusRequester>() }
     var pendingFocusChecklistItemId by remember(note.id) { mutableStateOf<String?>(null) }
 
-    // Table placement: starts at top when note has no text/checklist, otherwise right below text
-    var isTableAtTop by remember(note.id) {
-        mutableStateOf(note.table != null && note.body.isEmpty() && note.checklist.isNullOrEmpty())
-    }
-
-    // Focus tracking for checklist cursor-placement rule
-    var isBodyFocused by remember(note.id) { mutableStateOf(false) }
-    var isAfterBodyFocused by remember(note.id) { mutableStateOf(false) }
-    var activeBodySlot by remember(note.id) { mutableStateOf("before") }
+    // Focus tracking for cursor-placement rule (checklist & multiple tables)
+    var focusedSlotKey by remember(note.id) { mutableStateOf<String?>(null) }
+    var lastActiveSlotKey by remember(note.id) { mutableStateOf("before") }
 
     val hasChecklist = !note.checklist.isNullOrEmpty()
+    val resolvedTables = note.resolvedTables()
+    val hasTable = resolvedTables.isNotEmpty()
     val checklistSplitPos = if (hasChecklist) {
         (note.format?.checklistPosition ?: note.body.length).coerceIn(0, note.body.length)
     } else {
         note.body.length
     }
-    val beforeBodyText = if (hasChecklist) note.body.substring(0, checklistSplitPos) else note.body
-    val beforeBodySpans = if (hasChecklist) {
-        RichTextSpans.sliceRange(note.bodySpans, note.body, 0, checklistSplitPos)
-    } else {
-        note.bodySpans
-    }
-    val afterBodyText = if (hasChecklist) note.body.substring(checklistSplitPos) else ""
-    val afterBodySpans = if (hasChecklist) {
-        RichTextSpans.sliceRange(note.bodySpans, note.body, checklistSplitPos, note.body.length)
-    } else {
-        null
+
+    val blocks: List<EditorBlock> = buildList {
+        if (hasChecklist) {
+            add(EditorBlock.ChecklistBlock(sortPos = checklistSplitPos))
+        }
+        resolvedTables.forEachIndexed { idx, tbl ->
+            val pos = (tbl.position ?: if (note.body.isBlank()) 0 else note.body.length)
+                .coerceIn(0, note.body.length)
+            val beforeChk = hasChecklist && (tbl.beforeChecklist == true)
+            add(
+                EditorBlock.TableBlock(
+                    table = tbl,
+                    tableIndex = idx,
+                    sortPos = pos,
+                    beforeChecklist = beforeChk
+                )
+            )
+        }
+    }.sortedWith(compareBy<EditorBlock>({ it.sortPos }, { it.groupRank }, { it.orderKey }))
+
+    val slotDescriptors: List<BodySlotDescriptor> = buildList {
+        if (blocks.isEmpty()) {
+            add(
+                BodySlotDescriptor(
+                    key = "before",
+                    globalStart = 0,
+                    globalEnd = note.body.length,
+                    blockBoundaryIndex = 0,
+                    testTagName = "editor_body_input",
+                    brushTestTagName = "editor_body_brush_overlay",
+                    minHeight = 360.dp,
+                    showPlaceholder = true,
+                    topSpacer = false,
+                    bottomSpacer = false
+                )
+            )
+        } else {
+            var isFirstRenderedSlot = true
+            val firstPos = blocks.first().sortPos
+            if (firstPos > 0) {
+                add(
+                    BodySlotDescriptor(
+                        key = "before",
+                        globalStart = 0,
+                        globalEnd = firstPos,
+                        blockBoundaryIndex = 0,
+                        testTagName = "editor_body_input",
+                        brushTestTagName = "editor_body_brush_overlay",
+                        minHeight = 28.dp,
+                        showPlaceholder = false,
+                        topSpacer = false,
+                        bottomSpacer = true
+                    )
+                )
+                isFirstRenderedSlot = false
+            }
+            blocks.forEachIndexed { idx, block ->
+                val isLast = idx == blocks.lastIndex
+                val segStart = block.sortPos
+                val segEnd = if (isLast) note.body.length else blocks[idx + 1].sortPos
+                if (isLast || segEnd > segStart) {
+                    val tag = when {
+                        isFirstRenderedSlot -> "editor_body_input"
+                        isLast -> "editor_body_after_input"
+                        blocks.size == 2 && idx == 0 -> "editor_body_middle_input"
+                        else -> "editor_body_slot_${idx + 1}_input"
+                    }
+                    val brushTag = when {
+                        isFirstRenderedSlot -> "editor_body_brush_overlay"
+                        isLast -> "editor_body_after_brush_overlay"
+                        blocks.size == 2 && idx == 0 -> "editor_body_middle_brush_overlay"
+                        else -> "editor_body_slot_${idx + 1}_brush_overlay"
+                    }
+                    val showTrailingPlaceholder = isLast &&
+                        !hasChecklist &&
+                        blocks.all { it.sortPos == 0 } &&
+                        segStart == 0
+                    add(
+                        BodySlotDescriptor(
+                            key = "after_${block.key}",
+                            globalStart = segStart,
+                            globalEnd = segEnd,
+                            blockBoundaryIndex = idx + 1,
+                            testTagName = tag,
+                            brushTestTagName = brushTag,
+                            minHeight = if (isLast) 240.dp else 28.dp,
+                            showPlaceholder = showTrailingPlaceholder,
+                            topSpacer = block is EditorBlock.TableBlock || !isLast,
+                            bottomSpacer = !isLast
+                        )
+                    )
+                    isFirstRenderedSlot = false
+                }
+            }
+        }
     }
 
     // Camera permission launcher
@@ -283,98 +413,148 @@ fun NoteEditorScreen(
     val defaultTextColor = AnoteColors.TextPrimary
     val isDarkTheme = AnoteColors.isDark
 
-    // Rich body TextFieldValues synchronized with spans + selection (and split around checklist when active)
-    var bodyFieldValue by remember(note.id) {
-        mutableStateOf(
-            TextFieldValue(
-                annotatedString = RichTextSpans.toAnnotatedString(
-                    body = beforeBodyText,
-                    spans = beforeBodySpans,
-                    defaultTextColor = defaultTextColor
-                ),
-                selection = TextRange(beforeBodyText.length)
-            )
-        )
-    }
-    var afterFieldValue by remember(note.id) {
-        mutableStateOf(
-            TextFieldValue(
-                annotatedString = RichTextSpans.toAnnotatedString(
-                    body = afterBodyText,
-                    spans = afterBodySpans,
-                    defaultTextColor = defaultTextColor
-                ),
-                selection = TextRange(afterBodyText.length)
-            )
-        )
+    // Rich body TextFieldValues synchronized with spans + selection per text slot
+    val slotFieldValues = remember(note.id) { mutableStateMapOf<String, TextFieldValue>() }
+
+    fun resolvedActiveSlotDescriptor(): BodySlotDescriptor {
+        focusedSlotKey?.let { key ->
+            slotDescriptors.firstOrNull { it.key == key }?.let { return it }
+        }
+        slotDescriptors.firstOrNull { it.key == lastActiveSlotKey }?.let { return it }
+        return slotDescriptors.last()
     }
 
-    // Sync from external changes (undo/redo, whole-text color, note switch, theme change, checklist toggle)
+    // Sync from external changes (undo/redo, whole-text color, note switch, theme change, checklist/table toggle)
     LaunchedEffect(
         note.id,
         editorRevision,
         note.body,
         note.bodySpans,
-        hasChecklist,
-        checklistSplitPos,
+        slotDescriptors,
         isDarkTheme
     ) {
-        val nextBeforeAnnotated = RichTextSpans.toAnnotatedString(
-            body = beforeBodyText,
-            spans = beforeBodySpans,
-            defaultTextColor = defaultTextColor
-        )
-        val safeBeforeSel = TextRange(
-            bodyFieldValue.selection.start.coerceIn(0, beforeBodyText.length),
-            bodyFieldValue.selection.end.coerceIn(0, beforeBodyText.length)
-        )
-        if (bodyFieldValue.text != beforeBodyText || bodyFieldValue.annotatedString != nextBeforeAnnotated) {
-            bodyFieldValue = TextFieldValue(annotatedString = nextBeforeAnnotated, selection = safeBeforeSel)
+        val activeKeys = slotDescriptors.map { it.key }.toSet()
+        slotFieldValues.keys.toList().forEach { existingKey ->
+            if (!activeKeys.contains(existingKey)) slotFieldValues.remove(existingKey)
         }
-
-        val nextAfterAnnotated = RichTextSpans.toAnnotatedString(
-            body = afterBodyText,
-            spans = afterBodySpans,
-            defaultTextColor = defaultTextColor
-        )
-        val safeAfterSel = TextRange(
-            afterFieldValue.selection.start.coerceIn(0, afterBodyText.length),
-            afterFieldValue.selection.end.coerceIn(0, afterBodyText.length)
-        )
-        if (afterFieldValue.text != afterBodyText || afterFieldValue.annotatedString != nextAfterAnnotated) {
-            afterFieldValue = TextFieldValue(annotatedString = nextAfterAnnotated, selection = safeAfterSel)
+        slotDescriptors.forEach { desc ->
+            val localText = desc.localText(note.body)
+            val localSpans = if (blocks.isEmpty()) {
+                note.bodySpans
+            } else {
+                RichTextSpans.sliceRange(note.bodySpans, note.body, desc.globalStart, desc.globalEnd)
+            }
+            val nextAnnotated = RichTextSpans.toAnnotatedString(
+                body = localText,
+                spans = localSpans,
+                defaultTextColor = defaultTextColor
+            )
+            val current = slotFieldValues[desc.key]
+            val safeSel = if (current == null) {
+                TextRange(localText.length)
+            } else {
+                TextRange(
+                    current.selection.start.coerceIn(0, localText.length),
+                    current.selection.end.coerceIn(0, localText.length)
+                )
+            }
+            if (current == null || current.text != localText || current.annotatedString != nextAnnotated) {
+                slotFieldValues[desc.key] = TextFieldValue(annotatedString = nextAnnotated, selection = safeSel)
+            }
         }
 
         if (lastEditorRevision != editorRevision) {
             lastEditorRevision = editorRevision
-            val useAfter = hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)
-            typingStyle = if (useAfter) {
-                RichTextSpans.stylesAt(afterBodySpans, afterBodyText, safeAfterSel.min, safeAfterSel.max)
+            val activeDesc = resolvedActiveSlotDescriptor()
+            val localText = activeDesc.localText(note.body)
+            val localSpans = if (blocks.isEmpty()) {
+                note.bodySpans
             } else {
-                RichTextSpans.stylesAt(beforeBodySpans, beforeBodyText, safeBeforeSel.min, safeBeforeSel.max)
+                RichTextSpans.sliceRange(note.bodySpans, note.body, activeDesc.globalStart, activeDesc.globalEnd)
             }
+            val sel = slotFieldValues[activeDesc.key]?.selection ?: TextRange(localText.length)
+            typingStyle = RichTextSpans.stylesAt(localSpans, localText, sel.min, sel.max)
         }
+    }
+
+    fun commitTablesChange(updatedTables: List<TableData>, historyKind: String) {
+        if (onUpdateTables != null) {
+            onUpdateTables(updatedTables, historyKind)
+        } else {
+            val first = updatedTables.firstOrNull()
+            onUpdateTable(first, historyKind, first?.position, first?.beforeChecklist)
+        }
+    }
+
+    fun alignCursorToLine(rawPos: Int): Int {
+        val fullLen = note.body.length
+        val pos = rawPos.coerceIn(0, fullLen)
+        if (pos == 0 || pos == fullLen) return pos
+        if (note.body[pos - 1] == '\n') return pos
+        val nextNewline = note.body.indexOf('\n', pos)
+        return if (nextNewline < 0) fullLen else nextNewline + 1
     }
 
     fun computeChecklistInsertPosition(): Int {
         val fullLen = note.body.length
-        if (!isBodyFocused) {
-            // Cursor is not blinking in the body -> always open below existing text
-            return fullLen
+        val focusedDesc = focusedSlotKey?.let { key -> slotDescriptors.firstOrNull { it.key == key } }
+        if (focusedDesc != null) {
+            val localText = focusedDesc.localText(note.body)
+            val localCursor = (slotFieldValues[focusedDesc.key]?.selection?.start ?: localText.length)
+                .coerceIn(0, localText.length)
+            return alignCursorToLine(focusedDesc.globalStart + localCursor)
         }
-        val rawPos = bodyFieldValue.selection.start.coerceIn(0, fullLen)
-        if (rawPos == 0 || rawPos == fullLen) return rawPos
-        if (note.body[rawPos - 1] == '\n') return rawPos
-        val nextNewline = note.body.indexOf('\n', rawPos)
-        return if (nextNewline < 0) fullLen else nextNewline + 1
+        return fullLen
+    }
+
+    fun computeTableInsertPosition(): Pair<Int, Boolean> {
+        val fullLen = note.body.length
+        if (note.body.isBlank() && !hasChecklist && resolvedTables.isEmpty()) {
+            return 0 to false
+        }
+        val focusedDesc = focusedSlotKey?.let { key -> slotDescriptors.firstOrNull { it.key == key } }
+        if (focusedDesc != null) {
+            if (note.body.isBlank()) {
+                val checklistIdx = blocks.indexOfFirst { it is EditorBlock.ChecklistBlock }
+                val beforeChk = hasChecklist && checklistIdx >= 0 && focusedDesc.blockBoundaryIndex <= checklistIdx
+                return 0 to beforeChk
+            }
+            val localText = focusedDesc.localText(note.body)
+            val localCursor = (slotFieldValues[focusedDesc.key]?.selection?.start ?: localText.length)
+                .coerceIn(0, localText.length)
+            val pos = alignCursorToLine(focusedDesc.globalStart + localCursor)
+            val checklistIdx = blocks.indexOfFirst { it is EditorBlock.ChecklistBlock }
+            val beforeChk = hasChecklist && (
+                pos < checklistSplitPos ||
+                    (pos == checklistSplitPos && checklistIdx >= 0 && focusedDesc.blockBoundaryIndex <= checklistIdx)
+                )
+            return pos to beforeChk
+        }
+        return fullLen to false
     }
 
     fun triggerInsertOrFocusChecklist() {
         val existing = note.checklist
         if (existing.isNullOrEmpty()) {
+            val focusedDesc = focusedSlotKey?.let { key -> slotDescriptors.firstOrNull { it.key == key } }
             val insertPos = computeChecklistInsertPosition()
             val firstItem = ChecklistItem("item-${System.currentTimeMillis()}", "", false)
             pendingFocusChecklistItemId = firstItem.id
+            if (focusedDesc != null && resolvedTables.isNotEmpty()) {
+                val precedingTableIds = blocks
+                    .take(focusedDesc.blockBoundaryIndex)
+                    .filterIsInstance<EditorBlock.TableBlock>()
+                    .filter { it.sortPos == insertPos }
+                    .map { it.table.id }
+                    .toSet()
+                if (precedingTableIds.isNotEmpty()) {
+                    val adjusted = resolvedTables.map { tbl ->
+                        if (precedingTableIds.contains(tbl.id)) tbl.copy(position = insertPos, beforeChecklist = true)
+                        else tbl
+                    }
+                    commitTablesChange(adjusted, "discrete")
+                }
+            }
             onUpdateChecklist(listOf(firstItem), insertPos)
         } else {
             val blankItem = existing.firstOrNull { it.text.isBlank() }
@@ -409,14 +589,31 @@ fun NoteEditorScreen(
     }
 
     fun activeFullSelection(): Pair<Int, Int> {
-        return if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
-            val s = afterFieldValue.selection.min.coerceIn(0, afterBodyText.length)
-            val e = afterFieldValue.selection.max.coerceIn(s, afterBodyText.length)
-            (checklistSplitPos + s) to (checklistSplitPos + e)
-        } else {
-            val s = bodyFieldValue.selection.min.coerceIn(0, beforeBodyText.length)
-            val e = bodyFieldValue.selection.max.coerceIn(s, beforeBodyText.length)
-            s to e
+        val desc = resolvedActiveSlotDescriptor()
+        val localText = desc.localText(note.body)
+        val sel = slotFieldValues[desc.key]?.selection ?: TextRange(localText.length)
+        val s = sel.min.coerceIn(0, localText.length)
+        val e = sel.max.coerceIn(s, localText.length)
+        return (desc.globalStart + s) to (desc.globalStart + e)
+    }
+
+    fun syncFieldPreviews(fullSpans: List<BodySpan>?, text: String) {
+        slotDescriptors.forEach { desc ->
+            val localText = desc.localText(text)
+            val slice = if (blocks.isEmpty()) {
+                fullSpans
+            } else {
+                RichTextSpans.sliceRange(fullSpans, text, desc.globalStart, desc.globalEnd)
+            }
+            val prevSel = slotFieldValues[desc.key]?.selection ?: TextRange(localText.length)
+            slotFieldValues[desc.key] = TextFieldValue(
+                annotatedString = RichTextSpans.toAnnotatedString(
+                    body = localText,
+                    spans = slice,
+                    defaultTextColor = defaultTextColor
+                ),
+                selection = prevSel
+            )
         }
     }
 
@@ -432,32 +629,12 @@ fun NoteEditorScreen(
                 kind = kind
             )
             typingStyle = typingStyle.withKind(kind, nowActive)
-            if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
-                val sliceAfter = RichTextSpans.sliceRange(nextSpans, text, checklistSplitPos, text.length)
-                afterFieldValue = TextFieldValue(
-                    annotatedString = RichTextSpans.toAnnotatedString(
-                        body = afterBodyText,
-                        spans = sliceAfter,
-                        defaultTextColor = defaultTextColor
-                    ),
-                    selection = afterFieldValue.selection
-                )
+            syncFieldPreviews(nextSpans, text)
+            if (onUpdateBodyWithTables != null) {
+                onUpdateBodyWithTables(text, nextSpans, "discrete", if (hasChecklist) checklistSplitPos else null, resolvedTables)
             } else {
-                val sliceBefore = if (hasChecklist) {
-                    RichTextSpans.sliceRange(nextSpans, text, 0, checklistSplitPos)
-                } else {
-                    nextSpans
-                }
-                bodyFieldValue = TextFieldValue(
-                    annotatedString = RichTextSpans.toAnnotatedString(
-                        body = beforeBodyText,
-                        spans = sliceBefore,
-                        defaultTextColor = defaultTextColor
-                    ),
-                    selection = bodyFieldValue.selection
-                )
+                onUpdateBodyAndSpans(text, nextSpans, "discrete", null, null)
             }
-            onUpdateBodyAndSpans(text, nextSpans, "discrete", null)
         } else {
             typingStyle = typingStyle.toggled(kind)
         }
@@ -469,32 +646,12 @@ fun NoteEditorScreen(
         typingStyle = typingStyle.copy(bg = hex)
         if (selEnd > selStart && text.isNotEmpty()) {
             val styled = RichTextSpans.styleRange(note.bodySpans, text, selStart, selEnd, "bg", hex)
-            if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
-                val sliceAfter = RichTextSpans.sliceRange(styled, text, checklistSplitPos, text.length)
-                afterFieldValue = TextFieldValue(
-                    annotatedString = RichTextSpans.toAnnotatedString(
-                        body = afterBodyText,
-                        spans = sliceAfter,
-                        defaultTextColor = defaultTextColor
-                    ),
-                    selection = afterFieldValue.selection
-                )
+            syncFieldPreviews(styled, text)
+            if (onUpdateBodyWithTables != null) {
+                onUpdateBodyWithTables(text, styled, "discrete", if (hasChecklist) checklistSplitPos else null, resolvedTables)
             } else {
-                val sliceBefore = if (hasChecklist) {
-                    RichTextSpans.sliceRange(styled, text, 0, checklistSplitPos)
-                } else {
-                    styled
-                }
-                bodyFieldValue = TextFieldValue(
-                    annotatedString = RichTextSpans.toAnnotatedString(
-                        body = beforeBodyText,
-                        spans = sliceBefore,
-                        defaultTextColor = defaultTextColor
-                    ),
-                    selection = bodyFieldValue.selection
-                )
+                onUpdateBodyAndSpans(text, styled, "discrete", null, null)
             }
-            onUpdateBodyAndSpans(text, styled, "discrete", null)
             activeBrush = null
         } else if (text.isNotEmpty()) {
             activeBrush = ActiveBrush(kind = "bg", hex = hex)
@@ -510,32 +667,12 @@ fun NoteEditorScreen(
         typingStyle = typingStyle.copy(color = hex)
         if (selEnd > selStart && text.isNotEmpty()) {
             val styled = RichTextSpans.styleRange(note.bodySpans, text, selStart, selEnd, "color", hex)
-            if (hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)) {
-                val sliceAfter = RichTextSpans.sliceRange(styled, text, checklistSplitPos, text.length)
-                afterFieldValue = TextFieldValue(
-                    annotatedString = RichTextSpans.toAnnotatedString(
-                        body = afterBodyText,
-                        spans = sliceAfter,
-                        defaultTextColor = defaultTextColor
-                    ),
-                    selection = afterFieldValue.selection
-                )
+            syncFieldPreviews(styled, text)
+            if (onUpdateBodyWithTables != null) {
+                onUpdateBodyWithTables(text, styled, "discrete", if (hasChecklist) checklistSplitPos else null, resolvedTables)
             } else {
-                val sliceBefore = if (hasChecklist) {
-                    RichTextSpans.sliceRange(styled, text, 0, checklistSplitPos)
-                } else {
-                    styled
-                }
-                bodyFieldValue = TextFieldValue(
-                    annotatedString = RichTextSpans.toAnnotatedString(
-                        body = beforeBodyText,
-                        spans = sliceBefore,
-                        defaultTextColor = defaultTextColor
-                    ),
-                    selection = bodyFieldValue.selection
-                )
+                onUpdateBodyAndSpans(text, styled, "discrete", null, null)
             }
-            onUpdateBodyAndSpans(text, styled, "discrete", null)
             activeBrush = null
         } else if (text.isNotEmpty()) {
             activeBrush = ActiveBrush(kind = "color", hex = hex)
@@ -578,59 +715,104 @@ fun NoteEditorScreen(
         }
     }
 
-    fun commitBeforeEdit(
-        newBefore: String,
-        newSelection: TextRange,
-        historyKind: String
-    ) {
-        val nextBeforeSpans = RichTextSpans.reconcileEditedText(beforeBodyText, beforeBodySpans, newBefore, typingStyle)
-        val combinedBody = if (hasChecklist) newBefore + afterBodyText else newBefore
-        val combinedSpans = if (hasChecklist) {
-            RichTextSpans.combineSpans(newBefore, nextBeforeSpans, afterBodyText, afterBodySpans)
-        } else {
-            nextBeforeSpans
-        }
-        val nextPos = if (hasChecklist) newBefore.length else null
-        bodyFieldValue = TextFieldValue(
-            annotatedString = RichTextSpans.toAnnotatedString(
-                body = newBefore,
-                spans = nextBeforeSpans,
-                defaultTextColor = defaultTextColor
-            ),
-            selection = newSelection
-        )
-        onUpdateBodyAndSpans(combinedBody, combinedSpans, historyKind, nextPos)
+    fun combineThreeSpans(
+        t1: String,
+        s1: List<BodySpan>?,
+        t2: String,
+        s2: List<BodySpan>?,
+        t3: String,
+        s3: List<BodySpan>?
+    ): List<BodySpan>? {
+        val firstPart = RichTextSpans.combineSpans(t1, s1, t2, s2)
+        return RichTextSpans.combineSpans(t1 + t2, firstPart, t3, s3)
     }
 
-    fun commitAfterEdit(
-        newAfter: String,
+    fun commitSlotEdit(
+        desc: BodySlotDescriptor,
+        newLocalText: String,
         newSelection: TextRange,
         historyKind: String
     ) {
-        val nextAfterSpans = RichTextSpans.reconcileEditedText(afterBodyText, afterBodySpans, newAfter, typingStyle)
-        val combinedBody = beforeBodyText + newAfter
-        val combinedSpans = RichTextSpans.combineSpans(beforeBodyText, beforeBodySpans, newAfter, nextAfterSpans)
-        afterFieldValue = TextFieldValue(
+        val oldFull = note.body
+        val safeStart = desc.globalStart.coerceIn(0, oldFull.length)
+        val safeEnd = desc.globalEnd.coerceIn(safeStart, oldFull.length)
+        val prefix = oldFull.substring(0, safeStart)
+        val oldLocal = oldFull.substring(safeStart, safeEnd)
+        val suffix = oldFull.substring(safeEnd)
+
+        val oldLocalSpans = if (blocks.isEmpty()) note.bodySpans else RichTextSpans.sliceRange(note.bodySpans, oldFull, safeStart, safeEnd)
+        val nextLocalSpans = RichTextSpans.reconcileEditedText(oldLocal, oldLocalSpans, newLocalText, typingStyle)
+
+        val combinedBody = if (blocks.isEmpty()) newLocalText else prefix + newLocalText + suffix
+        val combinedSpans = if (blocks.isEmpty()) {
+            nextLocalSpans
+        } else {
+            val prefixSpans = RichTextSpans.sliceRange(note.bodySpans, oldFull, 0, safeStart)
+            val suffixSpans = RichTextSpans.sliceRange(note.bodySpans, oldFull, safeEnd, oldFull.length)
+            combineThreeSpans(prefix, prefixSpans, newLocalText, nextLocalSpans, suffix, suffixSpans)
+        }
+
+        val delta = newLocalText.length - oldLocal.length
+        val checklistBlockIdx = blocks.indexOfFirst { it is EditorBlock.ChecklistBlock }
+        val nextChecklistPos = if (!hasChecklist) {
+            null
+        } else if (checklistBlockIdx >= desc.blockBoundaryIndex) {
+            (checklistSplitPos + delta).coerceIn(0, combinedBody.length)
+        } else {
+            checklistSplitPos.coerceIn(0, combinedBody.length)
+        }
+
+        val blockIndexByTableId = blocks
+            .mapIndexedNotNull { idx, b -> if (b is EditorBlock.TableBlock) b.table.id to idx else null }
+            .toMap()
+        val updatedTables = resolvedTables.map { tbl ->
+            val currentPos = (tbl.position ?: if (oldFull.isBlank()) 0 else oldFull.length).coerceIn(0, oldFull.length)
+            val bIdx = blockIndexByTableId[tbl.id] ?: Int.MAX_VALUE
+            val shiftedPos = if (bIdx >= desc.blockBoundaryIndex) {
+                (currentPos + delta).coerceIn(0, combinedBody.length)
+            } else {
+                currentPos.coerceIn(0, combinedBody.length)
+            }
+            tbl.copy(position = shiftedPos)
+        }
+
+        slotFieldValues[desc.key] = TextFieldValue(
             annotatedString = RichTextSpans.toAnnotatedString(
-                body = newAfter,
-                spans = nextAfterSpans,
+                body = newLocalText,
+                spans = nextLocalSpans,
                 defaultTextColor = defaultTextColor
             ),
             selection = newSelection
         )
-        onUpdateBodyAndSpans(combinedBody, combinedSpans, historyKind, checklistSplitPos)
+
+        if (onUpdateBodyWithTables != null) {
+            onUpdateBodyWithTables(
+                combinedBody,
+                combinedSpans,
+                historyKind,
+                nextChecklistPos,
+                updatedTables.takeIf { it.isNotEmpty() }
+            )
+        } else {
+            onUpdateBodyAndSpans(
+                combinedBody,
+                combinedSpans,
+                historyKind,
+                nextChecklistPos,
+                updatedTables.firstOrNull()?.position
+            )
+        }
     }
 
     fun indentCurrentLine(addSpaces: Boolean) {
-        val useAfter = hasChecklist && (activeBodySlot == "after" || checklistSplitPos == 0)
-        val text = if (useAfter) afterFieldValue.text else bodyFieldValue.text
-        val caret = (if (useAfter) afterFieldValue.selection.start else bodyFieldValue.selection.start).coerceIn(0, text.length)
+        val desc = resolvedActiveSlotDescriptor()
+        val text = slotFieldValues[desc.key]?.text ?: desc.localText(note.body)
+        val caret = (slotFieldValues[desc.key]?.selection?.start ?: text.length).coerceIn(0, text.length)
         val lineStart = text.lastIndexOf('\n', caret - 1) + 1
         if (addSpaces) {
             val nextText = text.substring(0, lineStart) + "  " + text.substring(lineStart)
             val nextCursor = (caret + 2).coerceIn(0, nextText.length)
-            if (useAfter) commitAfterEdit(nextText, TextRange(nextCursor), "discrete")
-            else commitBeforeEdit(nextText, TextRange(nextCursor), "discrete")
+            commitSlotEdit(desc, nextText, TextRange(nextCursor), "discrete")
         } else {
             var remove = 0
             if (lineStart < text.length && text[lineStart] == ' ') remove++
@@ -638,8 +820,7 @@ fun NoteEditorScreen(
             if (remove > 0) {
                 val nextText = text.substring(0, lineStart) + text.substring(lineStart + remove)
                 val nextCursor = (caret - remove).coerceAtLeast(lineStart)
-                if (useAfter) commitAfterEdit(nextText, TextRange(nextCursor), "discrete")
-                else commitBeforeEdit(nextText, TextRange(nextCursor), "discrete")
+                commitSlotEdit(desc, nextText, TextRange(nextCursor), "discrete")
             }
         }
     }
@@ -942,8 +1123,14 @@ fun NoteEditorScreen(
                                         val next = (searchIndex + 1) % searchMatches.size
                                         searchIndex = next
                                         val start = searchMatches[next]
-                                        val end = (start + searchText.length).coerceAtMost(bodyFieldValue.text.length)
-                                        bodyFieldValue = bodyFieldValue.copy(selection = TextRange(start, end))
+                                        val targetDesc = slotDescriptors.firstOrNull {
+                                            start in it.globalStart..it.globalEnd
+                                        } ?: slotDescriptors.last()
+                                        val localStart = (start - targetDesc.globalStart).coerceIn(0, targetDesc.globalEnd - targetDesc.globalStart)
+                                        val localEnd = (localStart + searchText.length).coerceAtMost(targetDesc.globalEnd - targetDesc.globalStart)
+                                        slotFieldValues[targetDesc.key]?.let { fv ->
+                                            slotFieldValues[targetDesc.key] = fv.copy(selection = TextRange(localStart, localEnd))
+                                        }
                                     }
                                 )
                             }
@@ -1357,7 +1544,6 @@ fun NoteEditorScreen(
                             )
                         }
 
-                        val hasTable = note.table != null
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -1371,17 +1557,15 @@ fun NoteEditorScreen(
                                     activeBrush = null
                                     showTextColorTray = false
                                     showHighlighterTray = false
-                                    if (note.table == null) {
-                                        isTableAtTop = note.body.isEmpty() && note.checklist.isNullOrEmpty()
-                                        onUpdateTable(
-                                            TableData(
-                                                headers = listOf("", ""),
-                                                rows = listOf(listOf("", ""), listOf("", ""))
-                                            )
-                                        )
-                                    } else {
-                                        onShowToast("Tabela já inserida nesta nota.")
-                                    }
+                                    val (insertPos, beforeChk) = computeTableInsertPosition()
+                                    val newTable = TableData(
+                                        headers = listOf("", ""),
+                                        rows = listOf(listOf("", ""), listOf("", "")),
+                                        id = "table-${System.currentTimeMillis()}-${(100..999).random()}",
+                                        position = insertPos,
+                                        beforeChecklist = beforeChk
+                                    )
+                                    commitTablesChange(resolvedTables + newTable, "discrete")
                                 }
                                 .testTag("toolbar_table_button"),
                             contentAlignment = Alignment.Center
@@ -1580,25 +1764,30 @@ fun NoteEditorScreen(
 
             val bodyLineHeight = if (showLines) 28.sp else (fontSizeSp * 1.45f).sp
 
-            // Interactive Table at top when inserted on an empty note (no text or checklist)
-            if (note.table != null && isTableAtTop) {
-                TableEditorCard(
-                    table = note.table,
-                    onChange = { onUpdateTable(it) },
-                    onRemove = {
-                        isTableAtTop = false
-                        onUpdateTable(null)
-                    }
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-            }
+            val checklist = note.checklist
 
-            // Body text BEFORE checklist (or the entire body when no checklist is present)
-            if (!hasChecklist || checklistSplitPos > 0) {
+            @Composable
+            fun renderBodySlot(desc: BodySlotDescriptor) {
+                val localText = desc.localText(note.body)
+                val localSpans = if (blocks.isEmpty()) {
+                    note.bodySpans
+                } else {
+                    RichTextSpans.sliceRange(note.bodySpans, note.body, desc.globalStart, desc.globalEnd)
+                }
+                val fieldValue = slotFieldValues[desc.key] ?: TextFieldValue(
+                    annotatedString = RichTextSpans.toAnnotatedString(
+                        body = localText,
+                        spans = localSpans,
+                        defaultTextColor = defaultTextColor
+                    ),
+                    selection = TextRange(localText.length)
+                )
+                val textLayout = slotTextLayouts[desc.key]
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = if (hasChecklist || (note.table != null && !isTableAtTop)) 28.dp else if (isTableAtTop) 240.dp else 360.dp)
+                        .heightIn(min = desc.minHeight)
                         .then(
                             if (showLines) {
                                 Modifier.drawBehind {
@@ -1620,7 +1809,7 @@ fun NoteEditorScreen(
                             } else Modifier
                         )
                 ) {
-                    if (!hasChecklist && bodyFieldValue.text.isEmpty()) {
+                    if (desc.showPlaceholder && fieldValue.text.isEmpty()) {
                         Text(
                             text = "Comece a digitar...",
                             fontSize = fontSizeSp.sp,
@@ -1629,16 +1818,16 @@ fun NoteEditorScreen(
                         )
                     }
                     BasicTextField(
-                        value = bodyFieldValue,
+                        value = fieldValue,
                         onValueChange = { incoming ->
-                            val oldText = bodyFieldValue.text
+                            val oldText = fieldValue.text
                             val newText = incoming.text
                             if (newText == oldText) {
-                                val selectionChanged = incoming.selection != bodyFieldValue.selection
-                                bodyFieldValue = incoming.copy(annotatedString = bodyFieldValue.annotatedString)
+                                val selectionChanged = incoming.selection != fieldValue.selection
+                                slotFieldValues[desc.key] = incoming.copy(annotatedString = fieldValue.annotatedString)
                                 if (selectionChanged) {
                                     typingStyle = RichTextSpans.stylesAt(
-                                        spans = beforeBodySpans,
+                                        spans = localSpans,
                                         plain = newText,
                                         selStart = incoming.selection.min,
                                         selEnd = incoming.selection.max
@@ -1650,9 +1839,9 @@ fun NoteEditorScreen(
                             val listResult = applyListEnterContinuation(oldText, newText, incoming.selection.start)
                             if (listResult != null) {
                                 val (finalText, finalCursor) = listResult
-                                commitBeforeEdit(finalText, TextRange(finalCursor), "discrete")
+                                commitSlotEdit(desc, finalText, TextRange(finalCursor), "discrete")
                             } else {
-                                commitBeforeEdit(newText, incoming.selection, "typing")
+                                commitSlotEdit(desc, newText, incoming.selection, "typing")
                             }
                         },
                         textStyle = TextStyle(
@@ -1664,53 +1853,64 @@ fun NoteEditorScreen(
                             color = AnoteColors.TextPrimary
                         ),
                         cursorBrush = SolidColor(AnoteColors.AmberDark),
-                        onTextLayout = { beforeTextLayout = it },
+                        onTextLayout = { slotTextLayouts[desc.key] = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = if (hasChecklist || (note.table != null && !isTableAtTop)) 28.dp else if (isTableAtTop) 240.dp else 360.dp)
+                            .heightIn(min = desc.minHeight)
                             .onFocusChanged { state ->
-                                isBodyFocused = state.isFocused
-                                if (state.isFocused) activeBodySlot = "before"
+                                if (state.isFocused) {
+                                    focusedSlotKey = desc.key
+                                    lastActiveSlotKey = desc.key
+                                } else if (focusedSlotKey == desc.key) {
+                                    focusedSlotKey = null
+                                }
                             }
-                            .testTag("editor_body_input")
+                            .testTag(desc.testTagName)
                     )
                     val brush = activeBrush
-                    if (brush != null && beforeBodyText.isNotEmpty()) {
+                    if (brush != null && localText.isNotEmpty()) {
                         BrushPaintOverlay(
                             noteId = note.id,
                             brush = brush,
-                            localText = beforeBodyText,
-                            globalOffset = 0,
+                            localText = localText,
+                            globalOffset = desc.globalStart,
                             fullText = note.body,
                             currentFullSpans = note.bodySpans,
-                            textLayout = beforeTextLayout,
-                            onPreviewLocalSpans = { localSpans ->
-                                bodyFieldValue = TextFieldValue(
+                            textLayout = textLayout,
+                            onPreviewLocalSpans = { previewLocal ->
+                                slotFieldValues[desc.key] = TextFieldValue(
                                     annotatedString = RichTextSpans.toAnnotatedString(
-                                        body = beforeBodyText,
-                                        spans = localSpans,
+                                        body = localText,
+                                        spans = previewLocal,
                                         defaultTextColor = defaultTextColor
                                     ),
-                                    selection = bodyFieldValue.selection
+                                    selection = fieldValue.selection
                                 )
                             },
                             onCommitFullSpans = { finalFull ->
-                                onUpdateBodyAndSpans(note.body, finalFull, "discrete", null)
+                                if (onUpdateBodyWithTables != null) {
+                                    onUpdateBodyWithTables(
+                                        note.body,
+                                        finalFull,
+                                        "discrete",
+                                        if (hasChecklist) checklistSplitPos else null,
+                                        resolvedTables
+                                    )
+                                } else {
+                                    onUpdateBodyAndSpans(note.body, finalFull, "discrete", null, null)
+                                }
                             },
                             modifier = Modifier
                                 .matchParentSize()
-                                .testTag("editor_body_brush_overlay")
+                                .testTag(desc.brushTestTagName)
                         )
                     }
                 }
-                if (hasChecklist) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                }
             }
 
-            // Interactive Checklist (positioned at the blinking cursor, or below existing text by default)
-            val checklist = note.checklist
-            if (!checklist.isNullOrEmpty()) {
+            @Composable
+            fun renderChecklistSection() {
+                if (checklist.isNullOrEmpty()) return
                 LaunchedEffect(pendingFocusChecklistItemId, checklist) {
                     val targetId = pendingFocusChecklistItemId
                     if (targetId != null && checklist.any { it.id == targetId }) {
@@ -1821,133 +2021,55 @@ fun NoteEditorScreen(
                         }
                     }
                 }
-
-                // Interactive Table right below checklist when no trailing text exists
-                if (note.table != null && !isTableAtTop && afterBodyText.isEmpty()) {
-                    TableEditorCard(
-                        table = note.table,
-                        onChange = { onUpdateTable(it) },
-                        onRemove = {
-                            isTableAtTop = false
-                            onUpdateTable(null)
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                }
-
-                // Body text BELOW checklist (remaining text when checklist was inserted at top/middle, or typing below checklist)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = if (note.table != null && !isTableAtTop && afterBodyText.isNotEmpty()) 28.dp else 240.dp)
-                        .then(
-                            if (showLines) {
-                                Modifier.drawBehind {
-                                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
-                                    val step = lineSpacingPx
-                                    if (step > 0f) {
-                                        var y = step
-                                        while (y < size.height) {
-                                            drawLine(
-                                                color = AnoteColors.Divider,
-                                                start = Offset(0f, y),
-                                                end = Offset(size.width, y),
-                                                strokeWidth = 1.dp.toPx()
-                                            )
-                                            y += step
-                                        }
-                                    }
-                                }
-                            } else Modifier
-                        )
-                ) {
-                    BasicTextField(
-                        value = afterFieldValue,
-                        onValueChange = { incoming ->
-                            val oldText = afterFieldValue.text
-                            val newText = incoming.text
-                            if (newText == oldText) {
-                                val selectionChanged = incoming.selection != afterFieldValue.selection
-                                afterFieldValue = incoming.copy(annotatedString = afterFieldValue.annotatedString)
-                                if (selectionChanged) {
-                                    typingStyle = RichTextSpans.stylesAt(
-                                        spans = afterBodySpans,
-                                        plain = newText,
-                                        selStart = incoming.selection.min,
-                                        selEnd = incoming.selection.max
-                                    )
-                                }
-                                return@BasicTextField
-                            }
-
-                            val listResult = applyListEnterContinuation(oldText, newText, incoming.selection.start)
-                            if (listResult != null) {
-                                val (finalText, finalCursor) = listResult
-                                commitAfterEdit(finalText, TextRange(finalCursor), "discrete")
-                            } else {
-                                commitAfterEdit(newText, incoming.selection, "typing")
-                            }
-                        },
-                        textStyle = TextStyle(
-                            fontSize = fontSizeSp.sp,
-                            lineHeight = bodyLineHeight,
-                            fontWeight = FontWeight.Normal,
-                            fontStyle = FontStyle.Normal,
-                            textDecoration = null,
-                            color = AnoteColors.TextPrimary
-                        ),
-                        cursorBrush = SolidColor(AnoteColors.AmberDark),
-                        onTextLayout = { afterTextLayout = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = if (note.table != null && !isTableAtTop && afterBodyText.isNotEmpty()) 28.dp else 240.dp)
-                            .onFocusChanged { state ->
-                                isAfterBodyFocused = state.isFocused
-                                if (state.isFocused) activeBodySlot = "after"
-                            }
-                            .testTag(if (checklistSplitPos == 0) "editor_body_input" else "editor_body_after_input")
-                    )
-                    val brush = activeBrush
-                    if (brush != null && afterBodyText.isNotEmpty()) {
-                        BrushPaintOverlay(
-                            noteId = note.id,
-                            brush = brush,
-                            localText = afterBodyText,
-                            globalOffset = checklistSplitPos,
-                            fullText = note.body,
-                            currentFullSpans = note.bodySpans,
-                            textLayout = afterTextLayout,
-                            onPreviewLocalSpans = { localSpans ->
-                                afterFieldValue = TextFieldValue(
-                                    annotatedString = RichTextSpans.toAnnotatedString(
-                                        body = afterBodyText,
-                                        spans = localSpans,
-                                        defaultTextColor = defaultTextColor
-                                    ),
-                                    selection = afterFieldValue.selection
-                                )
-                            },
-                            onCommitFullSpans = { finalFull ->
-                                onUpdateBodyAndSpans(note.body, finalFull, "discrete", null)
-                            },
-                            modifier = Modifier
-                                .matchParentSize()
-                                .testTag("editor_body_after_brush_overlay")
-                        )
-                    }
-                }
             }
 
-            // Interactive Table right below written text
-            if (note.table != null && !isTableAtTop && (!hasChecklist || afterBodyText.isNotEmpty())) {
-                TableEditorCard(
-                    table = note.table,
-                    onChange = { onUpdateTable(it) },
-                    onRemove = {
-                        isTableAtTop = false
-                        onUpdateTable(null)
+            // Render ordered body slots + checklist + any number of tables
+            val slotByKey = slotDescriptors.associateBy { it.key }
+            slotByKey["before"]?.let { beforeDesc ->
+                renderBodySlot(beforeDesc)
+                if (beforeDesc.bottomSpacer) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
+            blocks.forEach { block ->
+                when (block) {
+                    is EditorBlock.ChecklistBlock -> renderChecklistSection()
+                    is EditorBlock.TableBlock -> {
+                        key(block.key) {
+                            TableEditorCard(
+                                table = block.table,
+                                tableIndex = block.tableIndex,
+                                onChange = { updatedTbl, kind ->
+                                    val nextTables = resolvedTables.mapIndexed { idx, existing ->
+                                        if (idx == block.tableIndex) {
+                                            updatedTbl.copy(
+                                                id = existing.id,
+                                                position = existing.position,
+                                                beforeChecklist = existing.beforeChecklist
+                                            )
+                                        } else {
+                                            existing
+                                        }
+                                    }
+                                    commitTablesChange(nextTables, kind)
+                                },
+                                onRemove = {
+                                    val remaining = resolvedTables.filterIndexed { idx, _ -> idx != block.tableIndex }
+                                    commitTablesChange(remaining, "discrete")
+                                }
+                            )
+                        }
                     }
-                )
+                }
+                slotByKey["after_${block.key}"]?.let { afterDesc ->
+                    if (afterDesc.topSpacer) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    renderBodySlot(afterDesc)
+                    if (afterDesc.bottomSpacer) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
             }
 
             // Subtitle if any

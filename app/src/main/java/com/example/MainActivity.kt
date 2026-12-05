@@ -283,8 +283,18 @@ fun AnoteVoceRoot(
                         editorRevision = editorRevision,
                         onBack = { viewModel.backFromEditor() },
                         onUpdateTitle = { viewModel.updateNoteTitle(activeNote.id, it) },
-                        onUpdateBodyAndSpans = { body, spans, kind, checklistPos ->
-                            viewModel.updateNoteBodyAndSpans(activeNote.id, body, spans, kind, checklistPos)
+                        onUpdateBodyAndSpans = { body, spans, kind, checklistPos, tablePos ->
+                            viewModel.updateNoteBodyAndSpans(activeNote.id, body, spans, kind, checklistPos, tablePos)
+                        },
+                        onUpdateBodyWithTables = { body, spans, kind, checklistPos, tables ->
+                            viewModel.updateNoteBodyAndSpans(
+                                noteId = activeNote.id,
+                                body = body,
+                                spans = spans,
+                                historyKind = kind,
+                                checklistPosition = checklistPos,
+                                tables = tables
+                            )
                         },
                         onUpdateFormat = { fmt -> viewModel.updateNoteFormat(activeNote.id, fmt) },
                         onUpdatePageBackground = { bg -> viewModel.updateNotePageBackground(activeNote.id, bg) },
@@ -292,7 +302,12 @@ fun AnoteVoceRoot(
                         onUpdateChecklist = { list, checklistPos ->
                             viewModel.updateNoteChecklist(activeNote.id, list, checklistPos)
                         },
-                        onUpdateTable = { table -> viewModel.updateNoteTable(activeNote.id, table) },
+                        onUpdateTable = { table, kind, tablePos, beforeChk ->
+                            viewModel.updateNoteTable(activeNote.id, table, kind, tablePos, beforeChk)
+                        },
+                        onUpdateTables = { tables, kind ->
+                            viewModel.updateNoteTables(activeNote.id, tables, kind)
+                        },
                         onAttachScan = { path -> viewModel.attachScanToNote(activeNote.id, path) },
                         onTogglePin = { viewModel.togglePin(activeNote.id) },
                         onLockNoteWithPassword = { pass, hint ->

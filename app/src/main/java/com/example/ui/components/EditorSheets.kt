@@ -1,11 +1,15 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -38,10 +42,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -92,9 +100,11 @@ val PAGE_COLOR_OPTIONS = listOf(
 @Composable
 fun TableEditorCard(
     table: TableData,
-    onChange: (TableData) -> Unit,
+    tableIndex: Int = 0,
+    onChange: (TableData, String) -> Unit,
     onRemove: () -> Unit
 ) {
+    val suffix = if (tableIndex == 0) "" else "_$tableIndex"
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = AnoteColors.BgCard,
@@ -102,77 +112,169 @@ fun TableEditorCard(
             .fillMaxWidth()
             .padding(vertical = 8.dp)
             .border(1.dp, AnoteColors.Divider, RoundedCornerShape(8.dp))
-            .testTag("table_editor_card")
+            .testTag("table_editor_card$suffix")
     ) {
         Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                Column {
-                    // Header row
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val colCount = table.headers.size.coerceAtLeast(1)
+                val minColWidth = 120.dp
+                val availableWidth = maxWidth
+                val fitsAvailableWidth = minColWidth * colCount <= availableWidth
+                val hScrollState = rememberScrollState()
+                val tableContainerModifier = if (fitsAvailableWidth) {
+                    Modifier.width(maxWidth)
+                } else {
+                    Modifier
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
-                            .background(AnoteColors.BgGrouped.copy(alpha = 0.65f))
+                            .fillMaxWidth()
+                            .then(
+                                if (fitsAvailableWidth) Modifier
+                                else Modifier.horizontalScroll(hScrollState)
+                            )
                     ) {
-                        table.headers.forEachIndexed { colIndex, header ->
-                            Box(
+                        Column(modifier = tableContainerModifier) {
+                            // Header row
+                            Row(
                                 modifier = Modifier
-                                    .width(120.dp)
-                                    .border(0.5.dp, AnoteColors.Divider)
-                                    .padding(8.dp)
+                                    .then(if (fitsAvailableWidth) Modifier.fillMaxWidth() else Modifier)
+                                    .background(if (AnoteColors.isDark) AnoteColors.BgAccessory else AnoteColors.BgGrouped)
                             ) {
-                                if (header.isEmpty()) {
-                                    Text(
-                                        text = "Coluna ${colIndex + 1}",
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = AnoteColors.TextTertiary
-                                    )
+                                table.headers.forEachIndexed { colIndex, header ->
+                                    val cellWidthModifier = if (fitsAvailableWidth) {
+                                        Modifier.weight(1f)
+                                    } else {
+                                        Modifier.width(minColWidth)
+                                    }
+                                    Box(
+                                        modifier = cellWidthModifier
+                                            .testTag("table_header_cell${suffix}_$colIndex")
+                                            .border(0.8.dp, AnoteColors.Divider)
+                                            .padding(8.dp)
+                                    ) {
+                                        if (header.isEmpty()) {
+                                            Text(
+                                                text = "Coluna ${colIndex + 1}",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = AnoteColors.TextTertiary
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = header,
+                                            onValueChange = { next ->
+                                                val nextHeaders = table.headers.toMutableList().apply { set(colIndex, next) }
+                                                onChange(table.copy(headers = nextHeaders), "table_typing")
+                                            },
+                                            textStyle = TextStyle(
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = AnoteColors.TextPrimary
+                                            ),
+                                            cursorBrush = SolidColor(AnoteColors.AmberDark),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
-                                BasicTextField(
-                                    value = header,
-                                    onValueChange = { next ->
-                                        val nextHeaders = table.headers.toMutableList().apply { set(colIndex, next) }
-                                        onChange(table.copy(headers = nextHeaders))
-                                    },
-                                    textStyle = TextStyle(
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = AnoteColors.TextPrimary
-                                    ),
-                                    cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                            }
+
+                            // Body rows
+                            table.rows.forEachIndexed { rowIndex, row ->
+                                Row(
+                                    modifier = if (fitsAvailableWidth) Modifier.fillMaxWidth() else Modifier
+                                ) {
+                                    for (colIndex in 0 until colCount) {
+                                        val cell = row.getOrElse(colIndex) { "" }
+                                        val cellWidthModifier = if (fitsAvailableWidth) {
+                                            Modifier.weight(1f)
+                                        } else {
+                                            Modifier.width(minColWidth)
+                                        }
+                                        Box(
+                                            modifier = cellWidthModifier
+                                                .testTag("table_cell${suffix}_${rowIndex}_${colIndex}")
+                                                .background(AnoteColors.BgCard)
+                                                .border(0.8.dp, AnoteColors.Divider)
+                                                .padding(8.dp)
+                                        ) {
+                                            BasicTextField(
+                                                value = cell,
+                                                onValueChange = { next ->
+                                                    val normalizedRow = List(colCount) { idx -> row.getOrElse(idx) { "" } }
+                                                    val nextRows = table.rows.mapIndexed { rIdx, r ->
+                                                        if (rIdx == rowIndex) normalizedRow.mapIndexed { cIdx, c -> if (cIdx == colIndex) next else c }
+                                                        else r
+                                                    }
+                                                    onChange(table.copy(rows = nextRows), "table_typing")
+                                                },
+                                                textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),
+                                                cursorBrush = SolidColor(AnoteColors.AmberDark),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // Body rows
-                    table.rows.forEachIndexed { rowIndex, row ->
-                        Row {
-                            row.forEachIndexed { colIndex, cell ->
-                                Box(
-                                    modifier = Modifier
-                                        .width(120.dp)
-                                        .border(0.5.dp, AnoteColors.Divider)
-                                        .padding(8.dp)
-                                ) {
-                                    BasicTextField(
-                                        value = cell,
-                                        onValueChange = { next ->
-                                            val nextRows = table.rows.mapIndexed { rIdx, r ->
-                                                if (rIdx == rowIndex) r.mapIndexed { cIdx, c -> if (cIdx == colIndex) next else c }
-                                                else r
-                                            }
-                                            onChange(table.copy(rows = nextRows))
-                                        },
-                                        textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),
-                                        cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                    if (!fitsAvailableWidth) {
+                        val isScrolling = hScrollState.isScrollInProgress
+                        val thumbColor by animateColorAsState(
+                            targetValue = if (isScrolling) {
+                                AnoteColors.AmberDark.copy(alpha = 0.85f)
+                            } else {
+                                AnoteColors.TextSecondary.copy(alpha = 0.55f)
+                            },
+                            animationSpec = tween(durationMillis = 150),
+                            label = "tableHorizontalThumbColor"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AnoteColors.BgCard)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("table_horizontal_scrollbar$suffix")
+                        ) {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                            ) {
+                                val trackW = size.width
+                                val trackH = size.height
+                                if (trackW <= 0f || trackH <= 0f) return@Canvas
+                                val radius = CornerRadius(trackH / 2f, trackH / 2f)
+                                drawRoundRect(
+                                    color = AnoteColors.Divider.copy(alpha = 0.5f),
+                                    topLeft = Offset.Zero,
+                                    size = Size(trackW, trackH),
+                                    cornerRadius = radius
+                                )
+                                val maxScroll = hScrollState.maxValue
+                                val minThumbPx = 32.dp.toPx()
+                                val thumbW = if (maxScroll in 1 until Int.MAX_VALUE) {
+                                    val totalW = trackW + maxScroll
+                                    ((trackW / totalW) * trackW).coerceIn(minThumbPx, trackW * 0.85f)
+                                } else {
+                                    val ratio = (availableWidth.value / (minColWidth.value * colCount)).coerceIn(0.2f, 0.85f)
+                                    (trackW * ratio).coerceIn(minThumbPx, trackW * 0.85f)
                                 }
+                                val fraction = if (maxScroll in 1 until Int.MAX_VALUE) {
+                                    (hScrollState.value.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                val thumbX = fraction * (trackW - thumbW)
+                                drawRoundRect(
+                                    color = thumbColor,
+                                    topLeft = Offset(thumbX, 0f),
+                                    size = Size(thumbW, trackH),
+                                    cornerRadius = radius
+                                )
                             }
                         }
                     }
@@ -195,9 +297,9 @@ fun TableEditorCard(
                         modifier = Modifier
                             .clickable {
                                 val newRow = List(table.headers.size) { "" }
-                                onChange(table.copy(rows = table.rows + listOf(newRow)))
+                                onChange(table.copy(rows = table.rows + listOf(newRow)), "discrete")
                             }
-                            .testTag("table_add_row")
+                            .testTag("table_add_row$suffix")
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null, tint = AnoteColors.TextSecondary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(3.dp))
@@ -207,11 +309,11 @@ fun TableEditorCard(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .clickable {
-                                val nextHeaders = table.headers + "Coluna ${table.headers.size + 1}"
+                                val nextHeaders = table.headers + ""
                                 val nextRows = table.rows.map { it + "" }
-                                onChange(TableData(nextHeaders, nextRows))
+                                onChange(table.copy(headers = nextHeaders, rows = nextRows), "discrete")
                             }
-                            .testTag("table_add_col")
+                            .testTag("table_add_col$suffix")
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null, tint = AnoteColors.TextSecondary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(3.dp))
@@ -222,7 +324,7 @@ fun TableEditorCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clickable(onClick = onRemove)
-                        .testTag("table_remove")
+                        .testTag("table_remove$suffix")
                 ) {
                     Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = AnoteColors.RedDelete, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))

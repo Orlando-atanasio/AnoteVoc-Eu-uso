@@ -449,6 +449,16 @@ class NotesRepository(
     private fun NoteEntity.toDomain(isUnlockedTemp: Boolean): Note {
         val checklistType = object : TypeToken<List<ChecklistItem>>() {}.type
         val spansType = object : TypeToken<List<BodySpan>>() {}.type
+        val tablesType = object : TypeToken<List<TableData>>() {}.type
+        val parsedTables: List<TableData>? = tableJson?.trim()?.let { raw ->
+            runCatching {
+                if (raw.startsWith("[")) {
+                    gson.fromJson<List<TableData>>(raw, tablesType)?.takeIf { it.isNotEmpty() }
+                } else {
+                    gson.fromJson(raw, TableData::class.java)?.let { listOf(it) }
+                }
+            }.getOrNull()
+        }
         return Note(
             id = id,
             folderId = folderId,
@@ -464,7 +474,7 @@ class NotesRepository(
             lockHash = lockHash,
             passwordHint = passwordHint,
             checklist = checklistJson?.let { runCatching { gson.fromJson<List<ChecklistItem>>(it, checklistType) }.getOrNull() },
-            table = tableJson?.let { runCatching { gson.fromJson(it, TableData::class.java) }.getOrNull() },
+            table = parsedTables?.firstOrNull(),
             subtitle = subtitle,
             hasScan = hasScan,
             scanDataUrl = scanDataUrl,
@@ -473,33 +483,42 @@ class NotesRepository(
             format = formatJson?.let { runCatching { gson.fromJson(it, NoteFormat::class.java) }.getOrNull() },
             bodySpans = bodySpansJson?.let { runCatching { gson.fromJson<List<BodySpan>>(it, spansType) }.getOrNull() },
             pageBackground = pageBackground,
-            pageColor = pageColor
+            pageColor = pageColor,
+            tables = parsedTables
         )
     }
 
-    private fun Note.toEntity(): NoteEntity = NoteEntity(
-        id = id,
-        folderId = folderId,
-        title = title,
-        body = body,
-        updatedAt = updatedAt,
-        timeFormatted = timeFormatted,
-        dateCategory = dateCategory,
-        isPinned = isPinned,
-        isLocked = isLocked,
-        lockSalt = lockSalt,
-        lockHash = lockHash,
-        passwordHint = passwordHint,
-        checklistJson = checklist?.takeIf { it.isNotEmpty() }?.let { gson.toJson(it) },
-        tableJson = table?.let { gson.toJson(it) },
-        subtitle = subtitle,
-        hasScan = hasScan,
-        scanDataUrl = scanDataUrl,
-        drawingDataUrl = drawingDataUrl,
-        deletedAt = deletedAt,
-        formatJson = format?.let { gson.toJson(it) },
-        bodySpansJson = bodySpans?.takeIf { it.isNotEmpty() }?.let { gson.toJson(it) },
-        pageBackground = pageBackground,
-        pageColor = pageColor
-    )
+    private fun Note.toEntity(): NoteEntity {
+        val allTables = resolvedTables()
+        val serializedTables = when {
+            allTables.isEmpty() -> null
+            allTables.size == 1 -> gson.toJson(allTables.first())
+            else -> gson.toJson(allTables)
+        }
+        return NoteEntity(
+            id = id,
+            folderId = folderId,
+            title = title,
+            body = body,
+            updatedAt = updatedAt,
+            timeFormatted = timeFormatted,
+            dateCategory = dateCategory,
+            isPinned = isPinned,
+            isLocked = isLocked,
+            lockSalt = lockSalt,
+            lockHash = lockHash,
+            passwordHint = passwordHint,
+            checklistJson = checklist?.takeIf { it.isNotEmpty() }?.let { gson.toJson(it) },
+            tableJson = serializedTables,
+            subtitle = subtitle,
+            hasScan = hasScan,
+            scanDataUrl = scanDataUrl,
+            drawingDataUrl = drawingDataUrl,
+            deletedAt = deletedAt,
+            formatJson = format?.let { gson.toJson(it) },
+            bodySpansJson = bodySpans?.takeIf { it.isNotEmpty() }?.let { gson.toJson(it) },
+            pageBackground = pageBackground,
+            pageColor = pageColor
+        )
+    }
 }

@@ -48,7 +48,12 @@ enum class ViewMode {
 data class BodyHistoryEntry(
     val body: String,
     val bodySpans: List<BodySpan>?,
-    val kind: String // "base" | "typing" | "discrete"
+    val table: TableData? = null,
+    val tables: List<TableData>? = null,
+    val checklistPosition: Int? = null,
+    val tablePosition: Int? = null,
+    val tableBeforeChecklist: Boolean? = null,
+    val kind: String // "base" | "typing" | "table_typing" | "discrete"
 )
 
 class NotesViewModel(application: Application) : AndroidViewModel(application) {
@@ -146,7 +151,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private var lastShareKey: String? = null
 
     val currentNote: StateFlow<Note?> = combine(notes, _currentNoteId, _activeFallbackNote) { list, id, fallback ->
-        if (id == null) null else list.firstOrNull { it.id == id } ?: fallback?.takeIf { it.id == id }
+        if (id == null) null else fallback?.takeIf { it.id == id } ?: list.firstOrNull { it.id == id }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val currentFolder: StateFlow<Folder> = combine(folders, _currentFolderId) { list, fid ->
@@ -375,7 +380,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun findActiveNote(noteId: String): Note? =
-        notes.value.firstOrNull { it.id == noteId } ?: _activeFallbackNote.value?.takeIf { it.id == noteId }
+        _activeFallbackNote.value?.takeIf { it.id == noteId } ?: notes.value.firstOrNull { it.id == noteId }
 
     private fun updateFallbackIfMatching(updated: Note) {
         if (_activeFallbackNote.value?.id == updated.id) {
@@ -413,17 +418,54 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         body: String,
         spans: List<BodySpan>?,
         historyKind: String = "typing",
-        checklistPosition: Int? = null
+        checklistPosition: Int? = null,
+        tablePosition: Int? = null,
+        tables: List<TableData>? = null
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        recordHistory(noteId, body, spans, historyKind)
-        val nextFormat = if (checklistPosition != null && !note.checklist.isNullOrEmpty()) {
-            (note.format ?: NoteFormat()).copy(checklistPosition = checklistPosition.coerceIn(0, body.length))
-        } else {
-            note.format
+        val cleanTables = when {
+            tables != null -> tables.map { tbl ->
+                tbl.copy(position = tbl.position?.coerceIn(0, body.length))
+            }.takeIf { it.isNotEmpty() }
+            tablePosition != null -> {
+                val existing = note.resolvedTables()
+                if (existing.isEmpty()) null
+                else existing.mapIndexed { idx, tbl ->
+                    if (idx == 0) tbl.copy(position = tablePosition.coerceIn(0, body.length))
+                    else tbl.copy(position = tbl.position?.coerceIn(0, body.length))
+                }
+            }
+            else -> note.resolvedTables().takeIf { it.isNotEmpty() }
         }
-        val updated = note.copy(body = body, bodySpans = spans, format = nextFormat)
+        var nextFormat = note.format
+        if (checklistPosition != null && !note.checklist.isNullOrEmpty()) {
+            nextFormat = (nextFormat ?: NoteFormat()).copy(checklistPosition = checklistPosition.coerceIn(0, body.length))
+        }
+        val firstTablePos = cleanTables?.firstOrNull()?.position ?: tablePosition?.coerceIn(0, body.length)
+        if (firstTablePos != null && cleanTables != null) {
+            nextFormat = (nextFormat ?: NoteFormat()).copy(
+                tablePosition = firstTablePos,
+                tableBeforeChecklist = cleanTables.firstOrNull()?.beforeChecklist ?: nextFormat?.tableBeforeChecklist
+            )
+        }
+        recordHistory(
+            noteId = noteId,
+            body = body,
+            spans = spans,
+            tables = cleanTables,
+            checklistPosition = nextFormat?.checklistPosition,
+            tablePosition = nextFormat?.tablePosition,
+            tableBeforeChecklist = nextFormat?.tableBeforeChecklist,
+            kind = historyKind
+        )
+        val updated = note.copy(
+            body = body,
+            bodySpans = spans,
+            table = cleanTables?.firstOrNull(),
+            tables = cleanTables,
+            format = nextFormat
+        )
         updateFallbackIfMatching(updated)
         viewModelScope.launch {
             repository.updateNote(updated)
@@ -482,13 +524,66 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateNoteTable(noteId: String, table: TableData?) {
+    fun updateNoteTables(
+        noteId: String,
+        tables: List<TableData>,
+        historyKind: String = "discrete"
+    ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        val updated = note.copy(table = table)
+        val cleanTables = tables.mapIndexed { idx, tbl ->
+            val stableId = tbl.id.ifBlank { "table_$idx" }
+            tbl.copy(
+                id = stableId,
+                position = tbl.position?.coerceIn(0, note.body.length)
+            )
+        }.takeIf { it.isNotEmpty() }
+        val first = cleanTables?.firstOrNull()
+        val nextFormat = if (first == null) {
+            note.format?.copy(tablePosition = null, tableBeforeChecklist = null)
+        } else {
+            (note.format ?: NoteFormat()).copy(
+                tablePosition = first.position ?: note.format?.tablePosition,
+                tableBeforeChecklist = first.beforeChecklist ?: note.format?.tableBeforeChecklist
+            )
+        }
+        recordHistory(
+            noteId = noteId,
+            body = note.body,
+            spans = note.bodySpans,
+            tables = cleanTables,
+            checklistPosition = nextFormat?.checklistPosition,
+            tablePosition = nextFormat?.tablePosition,
+            tableBeforeChecklist = nextFormat?.tableBeforeChecklist,
+            kind = historyKind
+        )
+        val updated = note.copy(
+            table = first,
+            tables = cleanTables,
+            format = nextFormat
+        )
         updateFallbackIfMatching(updated)
         viewModelScope.launch {
             repository.updateNote(updated)
+        }
+    }
+
+    fun updateNoteTable(
+        noteId: String,
+        table: TableData?,
+        historyKind: String = "discrete",
+        tablePosition: Int? = null,
+        tableBeforeChecklist: Boolean? = null
+    ) {
+        registerUserActivity()
+        val note = findActiveNote(noteId) ?: return
+        if (table == null) {
+            updateNoteTables(noteId, emptyList(), historyKind)
+        } else {
+            val resolvedPos = (tablePosition ?: table.position ?: note.format?.tablePosition)?.coerceIn(0, note.body.length)
+            val resolvedBefore = tableBeforeChecklist ?: table.beforeChecklist ?: note.format?.tableBeforeChecklist
+            val single = table.copy(position = resolvedPos, beforeChecklist = resolvedBefore)
+            updateNoteTables(noteId, listOf(single), historyKind)
         }
     }
 
@@ -554,6 +649,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePin(noteId: String) {
         registerUserActivity()
+        findActiveNote(noteId)?.let { updateFallbackIfMatching(it.copy(isPinned = !it.isPinned)) }
         viewModelScope.launch {
             repository.togglePin(noteId)
         }
@@ -589,7 +685,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 val h = LockUtils.hashPassword(password, s)
                 s to h
             }
-            repository.setNoteLock(noteId, true, salt, hash, hint.trim().ifEmpty { null })
+            val cleanHint = hint.trim().ifEmpty { null }
+            repository.setNoteLock(noteId, true, salt, hash, cleanHint)
+            findActiveNote(noteId)?.let {
+                updateFallbackIfMatching(
+                    it.copy(
+                        isLocked = true,
+                        isUnlockedTemp = false,
+                        lockSalt = salt,
+                        lockHash = hash,
+                        passwordHint = cleanHint
+                    )
+                )
+            }
         }
     }
 
@@ -600,6 +708,17 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (ok) {
             repository.setNoteLock(note.id, false)
+            findActiveNote(note.id)?.let {
+                updateFallbackIfMatching(
+                    it.copy(
+                        isLocked = false,
+                        isUnlockedTemp = false,
+                        lockSalt = null,
+                        lockHash = null,
+                        passwordHint = null
+                    )
+                )
+            }
         }
         return ok
     }
@@ -637,11 +756,23 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Undo / Redo for Note Editor body
+    // Undo / Redo for Note Editor body & tables
     private fun seedHistoryFor(note: Note) {
         historyNoteId = note.id
         bodyHistory.clear()
-        bodyHistory.add(BodyHistoryEntry(note.body, note.bodySpans, "base"))
+        val initialTables = note.resolvedTables().takeIf { it.isNotEmpty() }
+        bodyHistory.add(
+            BodyHistoryEntry(
+                body = note.body,
+                bodySpans = note.bodySpans,
+                table = initialTables?.firstOrNull(),
+                tables = initialTables,
+                checklistPosition = note.format?.checklistPosition,
+                tablePosition = initialTables?.firstOrNull()?.position ?: note.format?.tablePosition,
+                tableBeforeChecklist = initialTables?.firstOrNull()?.beforeChecklist ?: note.format?.tableBeforeChecklist,
+                kind = "base"
+            )
+        )
         bodyCursor = 0
         lastPushTimeMs = 0L
         refreshHistoryBounds()
@@ -653,23 +784,104 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun recordHistory(noteId: String, body: String, spans: List<BodySpan>?, kind: String) {
+    private fun recordHistory(
+        noteId: String,
+        body: String,
+        spans: List<BodySpan>?,
+        tables: List<TableData>?,
+        checklistPosition: Int?,
+        tablePosition: Int?,
+        tableBeforeChecklist: Boolean?,
+        kind: String
+    ) {
         if (historyNoteId != noteId) return
+        val firstTable = tables?.firstOrNull()
         val top = bodyHistory.getOrNull(bodyCursor)
-        if (top != null && top.body == body && top.bodySpans == spans) return
+        if (top != null &&
+            top.body == body &&
+            top.bodySpans == spans &&
+            top.table == firstTable &&
+            top.tables == tables &&
+            top.checklistPosition == checklistPosition &&
+            top.tablePosition == tablePosition &&
+            top.tableBeforeChecklist == tableBeforeChecklist
+        ) return
         val now = System.currentTimeMillis()
-        if (kind == "typing" && top != null && top.kind == "typing" && now - lastPushTimeMs < 1200L) {
-            bodyHistory[bodyCursor] = BodyHistoryEntry(body, spans, kind)
+        val canCoalesceBody = kind == "typing" && top != null && top.kind == "typing" &&
+            top.tables == tables &&
+            top.tablePosition == tablePosition && top.tableBeforeChecklist == tableBeforeChecklist
+        val canCoalesceTable = kind == "table_typing" && top != null && top.kind == "table_typing" &&
+            top.body == body && top.bodySpans == spans &&
+            top.tables?.map { Triple(it.id, it.position, it.beforeChecklist) } ==
+            tables?.map { Triple(it.id, it.position, it.beforeChecklist) } &&
+            top.tablePosition == tablePosition && top.tableBeforeChecklist == tableBeforeChecklist
+        if ((canCoalesceBody || canCoalesceTable) && now - lastPushTimeMs < 1200L) {
+            bodyHistory[bodyCursor] = BodyHistoryEntry(
+                body = body,
+                bodySpans = spans,
+                table = firstTable,
+                tables = tables,
+                checklistPosition = checklistPosition,
+                tablePosition = tablePosition,
+                tableBeforeChecklist = tableBeforeChecklist,
+                kind = kind
+            )
             lastPushTimeMs = now
             return
         }
         while (bodyHistory.size > bodyCursor + 1) {
             bodyHistory.removeAt(bodyHistory.lastIndex)
         }
-        bodyHistory.add(BodyHistoryEntry(body, spans, kind))
+        bodyHistory.add(
+            BodyHistoryEntry(
+                body = body,
+                bodySpans = spans,
+                table = firstTable,
+                tables = tables,
+                checklistPosition = checklistPosition,
+                tablePosition = tablePosition,
+                tableBeforeChecklist = tableBeforeChecklist,
+                kind = kind
+            )
+        )
         bodyCursor = bodyHistory.lastIndex
         lastPushTimeMs = now
         refreshHistoryBounds()
+    }
+
+    private fun applyHistorySnapshot(noteId: String, snap: BodyHistoryEntry) {
+        val note = findActiveNote(noteId) ?: return
+        val restoredTables = snap.tables ?: snap.table?.let { listOf(it) }
+        val nextFormat = if (
+            restoredTables != null ||
+            note.format?.tablePosition != null ||
+            snap.tablePosition != null ||
+            (!note.checklist.isNullOrEmpty() && snap.checklistPosition != null)
+        ) {
+            (note.format ?: NoteFormat()).copy(
+                checklistPosition = if (!note.checklist.isNullOrEmpty()) {
+                    snap.checklistPosition?.coerceIn(0, snap.body.length) ?: note.format?.checklistPosition
+                } else {
+                    note.format?.checklistPosition
+                },
+                tablePosition = snap.tablePosition,
+                tableBeforeChecklist = snap.tableBeforeChecklist
+            )
+        } else {
+            note.format
+        }
+        val updated = note.copy(
+            body = snap.body,
+            bodySpans = snap.bodySpans,
+            table = restoredTables?.firstOrNull(),
+            tables = restoredTables,
+            format = nextFormat
+        )
+        updateFallbackIfMatching(updated)
+        viewModelScope.launch {
+            repository.updateNote(updated)
+            _editorRevision.value += 1
+        }
     }
 
     fun undoBody(noteId: String) {
@@ -679,13 +891,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val snap = bodyHistory[bodyCursor]
         lastPushTimeMs = 0L
         refreshHistoryBounds()
-        val note = findActiveNote(noteId) ?: return
-        val updated = note.copy(body = snap.body, bodySpans = snap.bodySpans)
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-            _editorRevision.value += 1
-        }
+        applyHistorySnapshot(noteId, snap)
     }
 
     fun redoBody(noteId: String) {
@@ -695,13 +901,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val snap = bodyHistory[bodyCursor]
         lastPushTimeMs = 0L
         refreshHistoryBounds()
-        val note = findActiveNote(noteId) ?: return
-        val updated = note.copy(body = snap.body, bodySpans = snap.bodySpans)
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-            _editorRevision.value += 1
-        }
+        applyHistorySnapshot(noteId, snap)
     }
 
     private fun refreshHistoryBounds() {

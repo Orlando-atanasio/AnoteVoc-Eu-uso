@@ -8,7 +8,10 @@ data class ChecklistItem(
 
 data class TableData(
     val headers: List<String>,
-    val rows: List<List<String>>
+    val rows: List<List<String>>,
+    val id: String = "table_0",
+    val position: Int? = null,
+    val beforeChecklist: Boolean? = null
 )
 
 enum class TextHierarchy(val key: String, val label: String) {
@@ -29,7 +32,9 @@ data class NoteFormat(
     val italic: Boolean = false,
     val underline: Boolean = false,
     val strikethrough: Boolean = false,
-    val checklistPosition: Int? = null
+    val checklistPosition: Int? = null,
+    val tablePosition: Int? = null,
+    val tableBeforeChecklist: Boolean? = null
 )
 
 data class InlineFormatState(
@@ -117,16 +122,30 @@ data class Note(
     val format: NoteFormat? = null,
     val bodySpans: List<BodySpan>? = null,
     val pageBackground: String? = null,
-    val pageColor: String? = null
+    val pageColor: String? = null,
+    val tables: List<TableData>? = null
 ) {
     val isLockedClosed: Boolean
         get() = isLocked && !isUnlockedTemp
 
+    fun resolvedTables(): List<TableData> {
+        val list = if (!tables.isNullOrEmpty()) tables else listOfNotNull(table)
+        return list.mapIndexed { idx, tbl ->
+            val stableId = tbl.id.ifBlank { "table_$idx" }
+            val pos = tbl.position ?: if (idx == 0) format?.tablePosition else null
+            val beforeChk = tbl.beforeChecklist ?: if (idx == 0) format?.tableBeforeChecklist else null
+            if (stableId == tbl.id && pos == tbl.position && beforeChk == tbl.beforeChecklist) tbl
+            else tbl.copy(id = stableId, position = pos, beforeChecklist = beforeChk)
+        }
+    }
+
     fun isEmpty(): Boolean {
         val hasText = title.trim().isNotEmpty() || body.trim().isNotEmpty()
         val hasChecklist = checklist?.any { it.text.trim().isNotEmpty() } == true
-        val hasTable = table != null && (table.headers.any { it.trim().isNotEmpty() } ||
-            table.rows.flatten().any { it.trim().isNotEmpty() })
+        val hasTable = resolvedTables().any { tbl ->
+            tbl.headers.any { it.trim().isNotEmpty() } ||
+                tbl.rows.flatten().any { it.trim().isNotEmpty() }
+        }
         return !hasText && !hasChecklist && !hasTable &&
             scanDataUrl.isNullOrBlank() && drawingDataUrl.isNullOrBlank()
     }

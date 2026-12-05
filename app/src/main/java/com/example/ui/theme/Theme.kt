@@ -34,16 +34,16 @@ object AnoteColors {
         get() = if (isDark) Color(0xFF423212) else Color(0xFFFEF3C7)
 
     val BgGrouped: Color
-        get() = if (isDark) Color(0xFF0E0E12) else Color(0xFFF2F2F7)
+        get() = if (isDark) Color(0xFF0E0E12) else Color(0xFFE3E5EC)
 
     val BgCard: Color
         get() = if (isDark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
 
     val BgSearch: Color
-        get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE3E3E8)
+        get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFFD7DAE3)
 
     val BgToolbar: Color
-        get() = if (isDark) Color(0xFF161618) else Color(0xFFF8F8F8)
+        get() = if (isDark) Color(0xFF161618) else Color(0xFFEEEFF4)
 
     val BgAccessory: Color
         get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFFD4D7DE)
@@ -52,13 +52,13 @@ object AnoteColors {
         get() = if (isDark) Color(0xFFF2F2F7) else Color(0xFF000000)
 
     val TextSecondary: Color
-        get() = if (isDark) Color(0xFFA1A1AA) else Color(0xFF8E8E93)
+        get() = if (isDark) Color(0xFFA1A1AA) else Color(0xFF76767D)
 
     val TextTertiary: Color
-        get() = if (isDark) Color(0xFF636366) else Color(0xFFC7C7CC)
+        get() = if (isDark) Color(0xFF7C7C84) else Color(0xFF8C8E98)
 
     val Divider: Color
-        get() = if (isDark) Color(0xFF2E2E32) else Color(0xFFE5E5EA)
+        get() = if (isDark) Color(0xFF3E3E46) else Color(0xFFC2C5CE)
 
     val BgSelection: Color
         get() = if (isDark) Color(0xFF2B2412) else Color(0xFFFFFBF0)
@@ -91,13 +91,13 @@ private val LightColorScheme = lightColorScheme(
     onPrimaryContainer = Color(0xFF000000),
     secondary = Color(0xFFE49F13),
     onSecondary = Color.White,
-    background = Color(0xFFF2F2F7),
+    background = Color(0xFFE3E5EC),
     onBackground = Color(0xFF000000),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF000000),
-    surfaceVariant = Color(0xFFF2F2F7),
-    onSurfaceVariant = Color(0xFF8E8E93),
-    outline = Color(0xFFE5E5EA),
+    surfaceVariant = Color(0xFFE3E5EC),
+    onSurfaceVariant = Color(0xFF76767D),
+    outline = Color(0xFFC2C5CE),
     error = Color(0xFFFF3B30),
     onError = Color.White
 )
@@ -115,7 +115,7 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = Color(0xFFF2F2F7),
     surfaceVariant = Color(0xFF2C2C2E),
     onSurfaceVariant = Color(0xFFA1A1AA),
-    outline = Color(0xFF2E2E32),
+    outline = Color(0xFF3E3E46),
     error = Color(0xFFFF453A),
     onError = Color.White
 )

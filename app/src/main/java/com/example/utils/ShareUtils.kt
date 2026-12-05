@@ -16,8 +16,7 @@ object ShareUtils {
                 .map { "${if (it.checked) "☑" else "☐"} ${it.text.trim()}" }
             if (lines.isNotEmpty()) parts.add(lines.joinToString("\n"))
         }
-        val table = note.table
-        if (table != null) {
+        note.resolvedTables().forEach { table ->
             val rows = (listOf(table.headers) + table.rows)
                 .map { row -> row.joinToString(" | ").trim() }
                 .filter { row -> row.replace(Regex("[\\s|]"), "").isNotEmpty() }

@@ -8,6 +8,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -752,7 +754,7 @@ class SmartSearchTest {
                     editorRevision = 0,
                     onBack = {},
                     onUpdateTitle = { noteState = noteState.copy(title = it) },
-                    onUpdateBodyAndSpans = { body, spans, _, checklistPos ->
+                    onUpdateBodyAndSpans = { body, spans, _, checklistPos, _ ->
                         val nextFmt = if (checklistPos != null && !noteState.checklist.isNullOrEmpty()) {
                             (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
                         } else noteState.format
@@ -769,7 +771,7 @@ class SmartSearchTest {
                         } else noteState.format
                         noteState = noteState.copy(checklist = list, format = nextFmt)
                     },
-                    onUpdateTable = {},
+                    onUpdateTable = { _, _, _, _ -> },
                     onAttachScan = {},
                     onTogglePin = {},
                     onLockNoteWithPassword = { _, _ -> },
@@ -898,7 +900,7 @@ class SmartSearchTest {
                     editorRevision = 0,
                     onBack = {},
                     onUpdateTitle = { noteState = noteState.copy(title = it) },
-                    onUpdateBodyAndSpans = { body, spans, _, checklistPos ->
+                    onUpdateBodyAndSpans = { body, spans, _, checklistPos, _ ->
                         val nextFmt = if (checklistPos != null && !noteState.checklist.isNullOrEmpty()) {
                             (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
                         } else noteState.format
@@ -915,7 +917,7 @@ class SmartSearchTest {
                         } else noteState.format
                         noteState = noteState.copy(checklist = list, format = nextFmt)
                     },
-                    onUpdateTable = {},
+                    onUpdateTable = { _, _, _, _ -> },
                     onAttachScan = {},
                     onTogglePin = {},
                     onLockNoteWithPassword = { _, _ -> },
@@ -1025,14 +1027,14 @@ class SmartSearchTest {
                     editorRevision = 0,
                     onBack = {},
                     onUpdateTitle = { noteState = noteState.copy(title = it) },
-                    onUpdateBodyAndSpans = { body, spans, _, _ ->
+                    onUpdateBodyAndSpans = { body, spans, _, _, _ ->
                         noteState = noteState.copy(body = body, bodySpans = spans)
                     },
                     onUpdateFormat = { noteState = noteState.copy(format = it) },
                     onUpdatePageBackground = {},
                     onUpdatePageColor = {},
                     onUpdateChecklist = { _, _ -> },
-                    onUpdateTable = {},
+                    onUpdateTable = { _, _, _, _ -> },
                     onAttachScan = {},
                     onTogglePin = {},
                     onLockNoteWithPassword = { _, _ -> },
@@ -1132,14 +1134,31 @@ class SmartSearchTest {
                     editorRevision = 0,
                     onBack = {},
                     onUpdateTitle = { noteState = noteState.copy(title = it) },
-                    onUpdateBodyAndSpans = { body, spans, _, _ ->
-                        noteState = noteState.copy(body = body, bodySpans = spans)
+                    onUpdateBodyAndSpans = { body, spans, _, checklistPos, tablePos ->
+                        var nextFmt = noteState.format
+                        if (checklistPos != null && !noteState.checklist.isNullOrEmpty()) {
+                            nextFmt = (nextFmt ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
+                        }
+                        if (tablePos != null && noteState.table != null) {
+                            nextFmt = (nextFmt ?: com.example.data.model.NoteFormat()).copy(tablePosition = tablePos)
+                        }
+                        noteState = noteState.copy(body = body, bodySpans = spans, format = nextFmt)
                     },
                     onUpdateFormat = { noteState = noteState.copy(format = it) },
                     onUpdatePageBackground = {},
                     onUpdatePageColor = {},
                     onUpdateChecklist = { list, _ -> noteState = noteState.copy(checklist = list) },
-                    onUpdateTable = { tbl -> noteState = noteState.copy(table = tbl) },
+                    onUpdateTable = { tbl, _, tablePos, beforeChk ->
+                        val nextFmt = when {
+                            tbl == null -> noteState.format?.copy(tablePosition = null, tableBeforeChecklist = null)
+                            tablePos != null || beforeChk != null -> (noteState.format ?: com.example.data.model.NoteFormat()).copy(
+                                tablePosition = tablePos ?: noteState.format?.tablePosition,
+                                tableBeforeChecklist = beforeChk ?: noteState.format?.tableBeforeChecklist
+                            )
+                            else -> noteState.format
+                        }
+                        noteState = noteState.copy(table = tbl, format = nextFmt)
+                    },
                     onAttachScan = {},
                     onTogglePin = {},
                     onLockNoteWithPassword = { _, _ -> },
@@ -1168,11 +1187,12 @@ class SmartSearchTest {
             tableBoundsEmpty.bottom <= bodyBoundsEmpty.top + 20f
         )
 
-        // 2. Note with existing text -> table appears immediately below text (not 360dp down)
+        // 2. Note with existing text (unfocused) -> table appears immediately below text (not 360dp down)
         noteState = noteState.copy(
             id = "note-table-text",
             body = "Texto existente",
-            table = null
+            table = null,
+            format = null
         )
         composeRule.waitForIdle()
 
@@ -1187,6 +1207,48 @@ class SmartSearchTest {
             "Expected table directly below written text (gap=$gap, body=$bodyBoundsText, table=$tableBoundsText)",
             gap in -5f..80f
         )
+
+        // 3. Multi-line note with cursor clicked at TOP (offset 0) -> table inserts above text
+        noteState = noteState.copy(
+            id = "note-table-cursor-top",
+            body = "Primeira linha\nSegunda linha",
+            table = null,
+            format = null
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_body_input").performClick()
+        composeRule.onNodeWithTag("editor_body_input").performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.SetSelection
+        ) { action -> action(0, 0, false) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toolbar_table_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, noteState.format?.tablePosition)
+        val tblTopBounds = composeRule.onNodeWithTag("table_editor_card").fetchSemanticsNode().boundsInRoot
+        val bodyAfterTopBounds = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        assertTrue("Expected table above text when cursor at offset 0", tblTopBounds.bottom <= bodyAfterTopBounds.top + 20f)
+
+        // 4. Multi-line note with cursor clicked in MIDDLE (offset 15) -> table inserts between lines
+        noteState = noteState.copy(
+            id = "note-table-cursor-mid",
+            body = "Primeira linha\nSegunda linha",
+            table = null,
+            format = null
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_body_input").performClick()
+        composeRule.onNodeWithTag("editor_body_input").performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.SetSelection
+        ) { action -> action(15, 15, false) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toolbar_table_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(15, noteState.format?.tablePosition)
+        val beforeMidBounds = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        val tblMidBounds = composeRule.onNodeWithTag("table_editor_card").fetchSemanticsNode().boundsInRoot
+        val afterMidBounds = composeRule.onNodeWithTag("editor_body_after_input").fetchSemanticsNode().boundsInRoot
+        assertTrue("Table should appear below first line", tblMidBounds.top >= beforeMidBounds.bottom - 1f)
+        assertTrue("Table should appear above second line", tblMidBounds.bottom <= afterMidBounds.top + 1f)
     }
 
     @Test
@@ -1213,7 +1275,7 @@ class SmartSearchTest {
                     editorRevision = 0,
                     onBack = {},
                     onUpdateTitle = { noteState = noteState.copy(title = it) },
-                    onUpdateBodyAndSpans = { body, spans, _, checklistPos ->
+                    onUpdateBodyAndSpans = { body, spans, _, checklistPos, _ ->
                         val nextFmt = if (checklistPos != null && !noteState.checklist.isNullOrEmpty()) {
                             (noteState.format ?: com.example.data.model.NoteFormat()).copy(checklistPosition = checklistPos)
                         } else noteState.format
@@ -1230,7 +1292,7 @@ class SmartSearchTest {
                         } else noteState.format
                         noteState = noteState.copy(checklist = list, format = nextFmt)
                     },
-                    onUpdateTable = {},
+                    onUpdateTable = { _, _, _, _ -> },
                     onAttachScan = {},
                     onTogglePin = {},
                     onLockNoteWithPassword = { _, _ -> },
@@ -1277,5 +1339,278 @@ class SmartSearchTest {
         val item0Bounds = composeRule.onNodeWithTag("checklist_item_input_0").fetchSemanticsNode().boundsInRoot
         val item1Bounds = composeRule.onNodeWithTag("checklist_item_input_1").fetchSemanticsNode().boundsInRoot
         assertTrue("Second checklist item should appear below first", item1Bounds.top >= item0Bounds.bottom - 1f)
+    }
+
+    @Test
+    fun `NoteEditorScreen top undo and redo buttons revert and restore table row and column additions`() {
+        val viewModel = com.example.ui.viewmodel.NotesViewModel(ApplicationProvider.getApplicationContext())
+        val initialNote = Note(
+            id = "note-table-undo-1",
+            folderId = "notas",
+            title = "Planilha",
+            body = "",
+            updatedAt = "2026-12-05T10:00:00Z",
+            timeFormatted = "10:00"
+        )
+        viewModel.openNote(initialNote)
+
+        composeRule.setContent {
+            val activeNote = viewModel.currentNote.collectAsState().value ?: initialNote
+            val canUndo = viewModel.canUndo.collectAsState().value
+            val canRedo = viewModel.canRedo.collectAsState().value
+            val editorRevision = viewModel.editorRevision.collectAsState().value
+
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = activeNote,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    editorRevision = editorRevision,
+                    onBack = {},
+                    onUpdateTitle = { viewModel.updateNoteTitle(activeNote.id, it) },
+                    onUpdateBodyAndSpans = { body, spans, kind, checklistPos, tablePos ->
+                        viewModel.updateNoteBodyAndSpans(activeNote.id, body, spans, kind, checklistPos, tablePos)
+                    },
+                    onUpdateFormat = { viewModel.updateNoteFormat(activeNote.id, it) },
+                    onUpdatePageBackground = { viewModel.updateNotePageBackground(activeNote.id, it) },
+                    onUpdatePageColor = { viewModel.updateNotePageColor(activeNote.id, it) },
+                    onUpdateChecklist = { list, checklistPos ->
+                        viewModel.updateNoteChecklist(activeNote.id, list, checklistPos)
+                    },
+                    onUpdateTable = { table, kind, tablePos, beforeChk ->
+                        viewModel.updateNoteTable(activeNote.id, table, kind, tablePos, beforeChk)
+                    },
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = { viewModel.undoBody(activeNote.id) },
+                    onRedo = { viewModel.redoBody(activeNote.id) },
+                    onShowToast = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // 1. Insert table (2 rows x 2 cols)
+        composeRule.onNodeWithTag("toolbar_table_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, viewModel.currentNote.value?.table?.rows?.size)
+        assertEquals(2, viewModel.currentNote.value?.table?.headers?.size)
+        assertTrue(viewModel.canUndo.value)
+
+        // 2. Add a row (+ Linha -> 3 rows)
+        composeRule.onNodeWithTag("table_add_row").performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, viewModel.currentNote.value?.table?.rows?.size)
+
+        // 3. Add a column (+ Coluna -> 3 cols)
+        composeRule.onNodeWithTag("table_add_col").performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, viewModel.currentNote.value?.table?.headers?.size)
+        assertEquals(3, viewModel.currentNote.value?.table?.rows?.first()?.size)
+
+        // 4. Undo via top button -> column reverts to 2
+        composeRule.onNodeWithTag("editor_undo_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, viewModel.currentNote.value?.table?.headers?.size)
+        assertEquals(3, viewModel.currentNote.value?.table?.rows?.size)
+        assertTrue(viewModel.canRedo.value)
+
+        // 5. Undo again -> row reverts to 2
+        composeRule.onNodeWithTag("editor_undo_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, viewModel.currentNote.value?.table?.rows?.size)
+
+        // 6. Redo via top button -> row restores to 3
+        composeRule.onNodeWithTag("editor_redo_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, viewModel.currentNote.value?.table?.rows?.size)
+
+        // 7. Delete table and undo -> table is restored at top
+        composeRule.onNodeWithTag("table_remove").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("table_editor_card").assertDoesNotExist()
+        composeRule.onNodeWithTag("editor_undo_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("table_editor_card").assertIsDisplayed()
+        assertEquals(3, viewModel.currentNote.value?.table?.rows?.size)
+    }
+
+    @Test
+    fun `TableEditorCard auto-fits 2 columns across full width and scrolls when adding more columns`() {
+        var tableState by mutableStateOf(
+            TableData(
+                headers = listOf("", ""),
+                rows = listOf(listOf("", ""), listOf("", ""))
+            )
+        )
+
+        composeRule.setContent {
+            AnoteVoceTheme {
+                Box(modifier = androidx.compose.ui.Modifier.fillMaxWidth()) {
+                    com.example.ui.components.TableEditorCard(
+                        table = tableState,
+                        onChange = { next, _ -> tableState = next },
+                        onRemove = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // 2 columns fill the entire card width edge-to-edge with no blank trailing gap
+        val cardBounds = composeRule.onNodeWithTag("table_editor_card").fetchSemanticsNode().boundsInRoot
+        val h0 = composeRule.onNodeWithTag("table_header_cell_0").fetchSemanticsNode().boundsInRoot
+        val h1 = composeRule.onNodeWithTag("table_header_cell_1").fetchSemanticsNode().boundsInRoot
+        assertEquals(cardBounds.left, h0.left, 2f)
+        assertEquals(h0.right, h1.left, 2f)
+        assertEquals(cardBounds.right, h1.right, 2f)
+        assertEquals(h0.width, h1.width, 2f)
+        composeRule.onNodeWithTag("table_horizontal_scrollbar").assertDoesNotExist()
+
+        // Add columns up to 4 -> exceeds phone width, falls back to scrollable min width (>= 120dp)
+        // and displays the subtle horizontal scroll indicator bar
+        composeRule.onNodeWithTag("table_add_col").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("table_add_col").performClick()
+        composeRule.waitForIdle()
+        assertEquals(4, tableState.headers.size)
+        val density = ApplicationProvider.getApplicationContext<android.content.Context>().resources.displayMetrics.density
+        val h0After = composeRule.onNodeWithTag("table_header_cell_0").fetchSemanticsNode().boundsInRoot
+        assertTrue("Columns should maintain >= 120dp width when overflowing", h0After.width >= 119f * density)
+        composeRule.onNodeWithTag("table_horizontal_scrollbar").assertIsDisplayed()
+    }
+
+    @Test
+    fun `NoteEditorScreen supports inserting multiple tables with text between and below them plus undo redo`() {
+        val viewModel = com.example.ui.viewmodel.NotesViewModel(ApplicationProvider.getApplicationContext())
+        val initialNote = Note(
+            id = "note-multi-table-1",
+            folderId = "notas",
+            title = "Orçamentos",
+            body = "",
+            updatedAt = "2026-12-05T11:00:00Z",
+            timeFormatted = "11:00"
+        )
+        viewModel.openNote(initialNote)
+
+        composeRule.setContent {
+            val activeNote = viewModel.currentNote.collectAsState().value ?: initialNote
+            val canUndo = viewModel.canUndo.collectAsState().value
+            val canRedo = viewModel.canRedo.collectAsState().value
+            val editorRevision = viewModel.editorRevision.collectAsState().value
+
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = activeNote,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    editorRevision = editorRevision,
+                    onBack = {},
+                    onUpdateTitle = { viewModel.updateNoteTitle(activeNote.id, it) },
+                    onUpdateBodyAndSpans = { body, spans, kind, checklistPos, tablePos ->
+                        viewModel.updateNoteBodyAndSpans(activeNote.id, body, spans, kind, checklistPos, tablePos)
+                    },
+                    onUpdateBodyWithTables = { body, spans, kind, checklistPos, tables ->
+                        viewModel.updateNoteBodyAndSpans(
+                            noteId = activeNote.id,
+                            body = body,
+                            spans = spans,
+                            historyKind = kind,
+                            checklistPosition = checklistPos,
+                            tables = tables
+                        )
+                    },
+                    onUpdateFormat = { viewModel.updateNoteFormat(activeNote.id, it) },
+                    onUpdatePageBackground = { viewModel.updateNotePageBackground(activeNote.id, it) },
+                    onUpdatePageColor = { viewModel.updateNotePageColor(activeNote.id, it) },
+                    onUpdateChecklist = { list, checklistPos ->
+                        viewModel.updateNoteChecklist(activeNote.id, list, checklistPos)
+                    },
+                    onUpdateTable = { table, kind, tablePos, beforeChk ->
+                        viewModel.updateNoteTable(activeNote.id, table, kind, tablePos, beforeChk)
+                    },
+                    onUpdateTables = { tables, kind ->
+                        viewModel.updateNoteTables(activeNote.id, tables, kind)
+                    },
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = { viewModel.undoBody(activeNote.id) },
+                    onRedo = { viewModel.redoBody(activeNote.id) },
+                    onShowToast = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // 1. Insert first table at top
+        composeRule.onNodeWithTag("toolbar_table_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, viewModel.currentNote.value?.resolvedTables()?.size)
+        composeRule.onNodeWithTag("table_editor_card").assertIsDisplayed()
+
+        // 2. Write text below first table
+        composeRule.onNodeWithTag("editor_body_input").performClick()
+        composeRule.onNodeWithTag("editor_body_input").performTextInput("Subtotal:\n")
+        composeRule.waitForIdle()
+
+        // 3. Insert second table below the written text
+        composeRule.onNodeWithTag("toolbar_table_button").performClick()
+        composeRule.waitForIdle()
+        val tables = viewModel.currentNote.value?.resolvedTables().orEmpty()
+        assertEquals(2, tables.size)
+        assertEquals(0, tables[0].position)
+        assertEquals("Subtotal:\n".length, tables[1].position)
+        composeRule.onNodeWithTag("table_editor_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("table_editor_card_1").assertIsDisplayed()
+
+        // 4. Write text below second table
+        composeRule.onNodeWithTag("editor_body_after_input").performClick()
+        composeRule.onNodeWithTag("editor_body_after_input").performTextInput("Observação final")
+        composeRule.waitForIdle()
+        assertEquals("Subtotal:\nObservação final", viewModel.currentNote.value?.body)
+
+        // Verify exact vertical order: Table 1 -> "Subtotal:\n" -> Table 2 -> "Observação final"
+        val t1Bounds = composeRule.onNodeWithTag("table_editor_card").fetchSemanticsNode().boundsInRoot
+        val midBounds = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        val t2Bounds = composeRule.onNodeWithTag("table_editor_card_1").fetchSemanticsNode().boundsInRoot
+        val endBounds = composeRule.onNodeWithTag("editor_body_after_input").fetchSemanticsNode().boundsInRoot
+        assertTrue(t1Bounds.bottom <= midBounds.top + 20f)
+        assertTrue(midBounds.bottom <= t2Bounds.top + 20f)
+        assertTrue(t2Bounds.bottom <= endBounds.top + 20f)
+
+        // 5. Add a row to second table and verify Undo/Redo preserves both tables
+        composeRule.onNodeWithTag("table_add_row_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, viewModel.currentNote.value?.resolvedTables()?.get(1)?.rows?.size)
+
+        composeRule.onNodeWithTag("editor_undo_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, viewModel.currentNote.value?.resolvedTables()?.get(1)?.rows?.size)
+
+        // 6. Remove first table, then undo to bring it back
+        composeRule.onNodeWithTag("table_remove").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, viewModel.currentNote.value?.resolvedTables()?.size)
+
+        composeRule.onNodeWithTag("editor_undo_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, viewModel.currentNote.value?.resolvedTables()?.size)
     }
 }
