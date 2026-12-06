@@ -8,7 +8,9 @@ import com.example.utils.CryptoManager
 import com.example.utils.CryptoPurpose
 import com.example.utils.EncryptedNoteEnvelope
 import com.example.utils.KdfParams
+import com.example.utils.ProtectedDekEnvelope
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -459,6 +461,294 @@ class CryptoManagerTest {
         CryptoManager.wipeChars(chars)
         assertTrue(dek.all { it == 0.toByte() })
         assertTrue(chars.all { it == '\u0000' })
+    }
+
+    // =========================================================================
+    // 5. TESTES DA ETAPA 2A.1 — VALIDAÇÃO ESTRITA, UNICODE, ISOLAMENTO E VAZIO
+    // =========================================================================
+
+    @Test
+    fun `strict json parsing and gson deserialization reject missing, null, empty, malformed, and invalid fields`() {
+        val envelope = CryptoManager.encryptNoteWithPassword(
+            noteId = "note-json-strict",
+            plaintext = "Conteúdo JSON estrito",
+            password = "SenhaJson#2026",
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        val json = CryptoManager.toJson(envelope)
+        val parsed = CryptoManager.parseEncryptedNoteEnvelopeJson(json)
+        assertEquals(envelope, parsed)
+        assertEquals(
+            "Conteúdo JSON estrito",
+            CryptoManager.decryptNoteWithPassword("note-json-strict", parsed, "SenhaJson#2026")
+        )
+
+        // Round-trip também dos modelos auxiliares
+        val dekEnv = envelope.toProtectedDekEnvelope()
+        assertEquals(dekEnv, CryptoManager.parseProtectedDekEnvelopeJson(CryptoManager.toJson(dekEnv)))
+        val contentCipher = envelope.toContentCiphertext()
+        assertEquals(contentCipher, CryptoManager.parseAesGcmCiphertextJson(CryptoManager.toJson(contentCipher)))
+        assertEquals(dekEnv.kdfParams, CryptoManager.parseKdfParamsJson(CryptoManager.toJson(dekEnv.kdfParams)))
+
+        // 1. JSON estruturalmente inválido
+        for (badJson in listOf("", "   ", "{invalido", "[]", "null", "\"texto\"", "$json extra")) {
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseEncryptedNoteEnvelopeJson(badJson)
+            }
+        }
+
+        // 2. Campo obrigatório ausente e campo explicitamente null (em todos os campos)
+        val requiredFields = listOf(
+            "cryptoVersion", "payloadSchemaVersion", "algorithm", "kdfId", "iterations",
+            "saltBase64", "nonceBase64", "ciphertextBase64", "authTagBase64",
+            "wrappedDekBase64", "dekNonceBase64", "dekAuthTagBase64"
+        )
+        for (field in requiredFields) {
+            val missingObj = JsonParser.parseString(json).asJsonObject.apply { remove(field) }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseEncryptedNoteEnvelopeJson(missingObj.toString())
+            }
+
+            val nullObj = JsonParser.parseString(json).asJsonObject.apply { add(field, null) }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseEncryptedNoteEnvelopeJson(nullObj.toString())
+            }
+        }
+
+        // 3. Mesmo via Gson().fromJson direto (que injeta null em propriedades Kotlin),
+        // validateEncryptedNoteEnvelope / decryptNoteWithPassword não lançam NullPointerException.
+        val gsonCorruptedEmpty = Gson().fromJson("{}", EncryptedNoteEnvelope::class.java)
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            CryptoManager.validateEncryptedNoteEnvelope(gsonCorruptedEmpty)
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            CryptoManager.decryptNoteWithPassword("note-json-strict", gsonCorruptedEmpty, "SenhaJson#2026")
+        }
+        val gsonCorruptedKdf = Gson().fromJson("""{"kdfAlgorithm":"PBKDF2WithHmacSHA256","iterations":210000,"keyLengthBits":256}""", KdfParams::class.java)
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            CryptoManager.validateKdfParams(gsonCorruptedKdf)
+        }
+        val gsonCorruptedDek = Gson().fromJson("""{"cryptoVersion":1,"payloadSchemaVersion":1,"cipherAlgorithm":"AES/GCM/NoPadding"}""", ProtectedDekEnvelope::class.java)
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            CryptoManager.validateProtectedDekEnvelope(gsonCorruptedDek)
+        }
+
+        // 4. Campo Base64 vazio quando não permitido e Base64 malformado
+        for (nonEmptyB64Field in listOf("saltBase64", "nonceBase64", "authTagBase64", "wrappedDekBase64", "dekNonceBase64", "dekAuthTagBase64")) {
+            val emptyB64Obj = JsonParser.parseString(json).asJsonObject.apply { addProperty(nonEmptyB64Field, "") }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseEncryptedNoteEnvelopeJson(emptyB64Obj.toString())
+            }
+            val badB64Obj = JsonParser.parseString(json).asJsonObject.apply { addProperty(nonEmptyB64Field, "@@@invalido@@@") }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseEncryptedNoteEnvelopeJson(badB64Obj.toString())
+            }
+        }
+
+        // 5. Parâmetros KDF inválidos e versões não suportadas
+        val weakIterObj = JsonParser.parseString(json).asJsonObject.apply { addProperty("iterations", 1_000) }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            CryptoManager.parseEncryptedNoteEnvelopeJson(weakIterObj.toString())
+        }
+        val floatIterObj = JsonParser.parseString(json).asJsonObject.apply { addProperty("iterations", 210000.5) }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            CryptoManager.parseEncryptedNoteEnvelopeJson(floatIterObj.toString())
+        }
+        val badVerObj = JsonParser.parseString(json).asJsonObject.apply { addProperty("cryptoVersion", 2) }
+        assertThrowsCrypto<CryptoException.UnsupportedCryptoVersionException> {
+            CryptoManager.parseEncryptedNoteEnvelopeJson(badVerObj.toString())
+        }
+        assertThrowsCrypto<CryptoException.UnsupportedCryptoVersionException> {
+            envelope.copy(cryptoVersion = 2).toProtectedDekEnvelope()
+        }
+        assertThrowsCrypto<CryptoException.UnsupportedCryptoVersionException> {
+            envelope.copy(payloadSchemaVersion = 9).toProtectedDekEnvelope()
+        }
+    }
+
+    @Test
+    fun `wrap and unwrap reject invalid aad inputs and empty or malformed dek envelopes before kdf`() {
+        val dek = CryptoManager.generateDek()
+        try {
+            // noteId vazio/em branco falha na validação/AAD em wrapDekWithPassword
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.wrapDekWithPassword("", dek, "SenhaValida#1", iterations = CryptoConfig.MAX_PBKDF2_ITERATIONS)
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.wrapDekWithPassword("   ", dek, "SenhaValida#1", iterations = CryptoConfig.MAX_PBKDF2_ITERATIONS)
+            }
+
+            val validEnvelope = CryptoManager.wrapDekWithPassword(
+                noteId = "note-early-val",
+                dek = dek,
+                password = "SenhaValida#1",
+                iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+            )
+
+            // noteId inválido em unwrapDekWithPassword
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword("", validEnvelope, "SenhaValida#1")
+            }
+
+            // wrappedDekBase64 vazio deve ser rejeitado antes de derivar KEK (mesmo com MAX_PBKDF2_ITERATIONS)
+            val emptyWrappedEnvelope = validEnvelope.copy(
+                wrappedDekBase64 = "",
+                kdfParams = validEnvelope.kdfParams.copy(iterations = CryptoConfig.MAX_PBKDF2_ITERATIONS)
+            )
+            val t0 = System.nanoTime()
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword("note-early-val", emptyWrappedEnvelope, "SenhaValida#1")
+            }
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            assertTrue("Rejeição estrutural demorou demais ($elapsedMs ms), indicando execução indevida de KDF", elapsedMs < 1_000.0)
+
+            // salt vazio ou malformado e campos Base64 malformados no envelope da DEK
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword(
+                    "note-early-val",
+                    validEnvelope.copy(kdfParams = validEnvelope.kdfParams.copy(saltBase64 = "")),
+                    "SenhaValida#1"
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword(
+                    "note-early-val",
+                    validEnvelope.copy(kdfParams = validEnvelope.kdfParams.copy(saltBase64 = "!!invalido!!")),
+                    "SenhaValida#1"
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword(
+                    "note-early-val",
+                    validEnvelope.copy(dekNonceBase64 = "!!invalido!!"),
+                    "SenhaValida#1"
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword(
+                    "note-early-val",
+                    validEnvelope.copy(dekAuthTagBase64 = "!!invalido!!"),
+                    "SenhaValida#1"
+                )
+            }
+        } finally {
+            CryptoManager.wipe(dek)
+        }
+    }
+
+    @Test
+    fun `unicode passwords across accents, scripts, emojis, and normalization forms behave consistently`() {
+        val unicodePasswords = listOf(
+            "CaféComPão#2026",
+            "Пароль密码كلمة#1",
+            "Chave🔐🗝️Notas",
+            "Combinação\u0065\u0301#99"
+        )
+
+        for ((index, pass) in unicodePasswords.withIndex()) {
+            val params = CryptoManager.createKdfParams(iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS)
+            val kekFromString = CryptoManager.deriveKek(pass, params)
+            val kekFromChars = CryptoManager.deriveKek(pass.toCharArray(), params)
+            try {
+                assertArrayEquals("Divergência String vs CharArray para senha Unicode #$index", kekFromString, kekFromChars)
+            } finally {
+                CryptoManager.wipe(kekFromString, kekFromChars)
+            }
+
+            val env = CryptoManager.encryptNoteWithPassword(
+                noteId = "note-unicode-$index",
+                plaintext = "Conteúdo protegido com senha Unicode #$index",
+                password = pass,
+                iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+            )
+            assertEquals(
+                "Conteúdo protegido com senha Unicode #$index",
+                CryptoManager.decryptNoteWithPassword("note-unicode-$index", env, pass.toCharArray())
+            )
+        }
+
+        // Política documentada: sem normalização Unicode silenciosa entre NFC e NFD.
+        val nfcPassword = "caf\u00e9#2026"
+        val nfdPassword = "cafe\u0301#2026"
+        val sharedParams = CryptoManager.createKdfParams(iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS)
+        val kekNfc = CryptoManager.deriveKek(nfcPassword, sharedParams)
+        val kekNfd = CryptoManager.deriveKek(nfdPassword, sharedParams)
+        try {
+            assertFalse(kekNfc.contentEquals(kekNfd))
+        } finally {
+            CryptoManager.wipe(kekNfc, kekNfd)
+        }
+
+        val envNfc = CryptoManager.encryptNoteWithPassword(
+            noteId = "note-nfc",
+            plaintext = "Segredo NFC",
+            password = nfcPassword,
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        assertEquals("Segredo NFC", CryptoManager.decryptNoteWithPassword("note-nfc", envNfc, nfcPassword))
+        assertThrowsCrypto<CryptoException.InvalidPasswordOrCorruptedDataException> {
+            CryptoManager.decryptNoteWithPassword("note-nfc", envNfc, nfdPassword)
+        }
+    }
+
+    @Test
+    fun `unwrapDekWithPassword isolates noteId directly and empty payload rejects tampered nonce and aad`() {
+        val dek = CryptoManager.generateDek()
+        try {
+            // 1. Chamada direta a unwrapDekWithPassword com noteId diferente deve falhar
+            val dekEnvelope = CryptoManager.wrapDekWithPassword(
+                noteId = "nota-A",
+                dek = dek,
+                password = "SenhaIsolamento#1",
+                iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+            )
+            assertThrowsCrypto<CryptoException.InvalidPasswordOrCorruptedDataException> {
+                CryptoManager.unwrapDekWithPassword("nota-B", dekEnvelope, "SenhaIsolamento#1")
+            }
+
+            // 2. Payload vazio exige autenticação GCM válida (nonce, tag e AAD)
+            val emptyCipher = CryptoManager.encryptTextWithDek("nota-vazia", dek, "")
+            assertEquals("", emptyCipher.ciphertextBase64)
+            assertThrowsCrypto<CryptoException.InvalidPasswordOrCorruptedDataException> {
+                CryptoManager.decryptTextWithDek(
+                    "nota-vazia",
+                    dek,
+                    emptyCipher.copy(nonceBase64 = flipFirstBitBase64(emptyCipher.nonceBase64))
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidPasswordOrCorruptedDataException> {
+                CryptoManager.decryptTextWithDek("nota-vazia-outro-id", dek, emptyCipher)
+            }
+        } finally {
+            CryptoManager.wipe(dek)
+        }
+
+        // 3. Troca de senha preserva exatamente os bytes decodificados do payload cifrado
+        val original = CryptoManager.encryptNoteWithPassword(
+            noteId = "nota-bytes",
+            plaintext = "Texto cujo ciphertext deve permanecer byte-a-byte idêntico",
+            password = "Senha1#2026",
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        val rotated = CryptoManager.rewrapEnvelopePassword(
+            noteId = "nota-bytes",
+            envelope = original,
+            currentPassword = "Senha1#2026",
+            newPassword = "Senha2#2026",
+            newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        assertArrayEquals(
+            Base64.getDecoder().decode(original.ciphertextBase64),
+            Base64.getDecoder().decode(rotated.ciphertextBase64)
+        )
+        assertArrayEquals(
+            Base64.getDecoder().decode(original.nonceBase64),
+            Base64.getDecoder().decode(rotated.nonceBase64)
+        )
+        assertArrayEquals(
+            Base64.getDecoder().decode(original.authTagBase64),
+            Base64.getDecoder().decode(rotated.authTagBase64)
+        )
     }
 
     private fun flipFirstBitBase64(b64: String): String {

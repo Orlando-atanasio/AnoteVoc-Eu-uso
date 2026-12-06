@@ -1,8 +1,17 @@
 package com.example.utils
 
 import android.os.Build
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonObject
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import com.google.gson.stream.MalformedJsonException
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.io.IOException
+import java.io.StringReader
 import java.security.GeneralSecurityException
 import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
@@ -10,25 +19,41 @@ import java.security.spec.InvalidKeySpecException
 import java.util.Base64
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import javax.security.auth.DestroyFailedException
+import javax.security.auth.Destroyable
 
 /**
- * Núcleo criptográfico isolado do AnoteVocê (Etapa 2A).
+ * Núcleo criptográfico isolado do AnoteVocê (Etapa 2A / 2A.1).
  *
  * Responsabilidades:
  * - Derivação de KEK com PBKDF2WithHmacSHA256 (nativo a partir da API 26).
  * - Geração segura de DEK aleatória de 256 bits e salts/nonces via SecureRandom.
  * - Cifragem/decifragem autenticada AES/GCM/NoPadding com AAD determinístico.
- * - Proteção (key wrap) e desproteção da DEK pela KEK derivada da senha.
+ * - Proteção (key wrap), validação estrutural e desproteção da DEK pela KEK derivada da senha.
+ * - Desserialização e validação rigorosa de envelopes JSON sem dependência de nulabilidade implícita.
+ *
+ * Política Unicode de senhas:
+ * - Senhas em `String` são convertidas via `toCharArray()` (code units UTF-16) e repassadas diretamente
+ *   ao `PBEKeySpec` (codificação UTF-8 no provedor `PBKDF2WithHmacSHA256`), sem normalização Unicode
+ *   automática (NFC/NFD). Sequências visualmente idênticas com representações distintas (ex.: NFC vs NFD)
+ *   derivam chaves distintas; qualquer normalização eventual deve ser decidida explicitamente na captura.
+ *
+ * Limitação de memória na JVM:
+ * - Arrays sensíveis (`ByteArray`/`CharArray`) são zerados em blocos `finally` e chaves `Destroyable`
+ *   passam por destruição best-effort. Contudo, a JVM não garante remoção imediata de objetos `String`
+ *   imutáveis nem de eventuais cópias internas mantidas por provedores JCA até a coleta pelo GC.
  *
  * Não possui acesso a banco de dados, sistema de arquivos, logs ou UI.
  */
 object CryptoManager {
     private val secureRandom = SecureRandom()
     private val aadDomainHeader = "ANOTEVOCE-AAD-V1".toByteArray(Charsets.UTF_8)
+    private val strictGson = GsonBuilder().disableHtmlEscaping().create()
 
     /**
      * Verifica compatibilidade mínima de plataforma (API 26+) e disponibilidade
@@ -105,18 +130,18 @@ object CryptoManager {
     }
 
     fun validateKdfParams(params: KdfParams) {
-        if (params.kdfAlgorithm != CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256) {
+        val safeParams = requireNonNullObjectField<KdfParams>(params, "kdfParams")
+        val kdfAlgorithm = requireNonNullStringField(safeParams.kdfAlgorithm, "kdfAlgorithm")
+        val saltBase64 = requireNonNullStringField(safeParams.saltBase64, "saltBase64")
+
+        if (kdfAlgorithm != CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256) {
             throw CryptoException.InvalidKdfParametersException("Algoritmo KDF não suportado.")
         }
-        if (params.iterations < CryptoConfig.MIN_PBKDF2_ITERATIONS ||
-            params.iterations > CryptoConfig.MAX_PBKDF2_ITERATIONS
-        ) {
-            throw CryptoException.InvalidKdfParametersException("Número de iterações fora do intervalo permitido.")
-        }
-        if (params.keyLengthBits != CryptoConfig.AES_KEY_SIZE_BITS) {
+        validateIterations(safeParams.iterations)
+        if (safeParams.keyLengthBits != CryptoConfig.AES_KEY_SIZE_BITS) {
             throw CryptoException.InvalidKdfParametersException("Tamanho de chave derivada inválido.")
         }
-        val saltBytes = decodeBase64Strict(params.saltBase64)
+        val saltBytes = decodeBase64Strict(saltBase64)
         try {
             if (saltBytes.size < CryptoConfig.MIN_SALT_SIZE_BYTES) {
                 throw CryptoException.InvalidKdfParametersException("Salt abaixo do tamanho mínimo exigido.")
@@ -124,6 +149,87 @@ object CryptoManager {
         } finally {
             wipe(saltBytes)
         }
+    }
+
+    fun validateAesGcmCiphertext(
+        payload: AesGcmCiphertext,
+        allowEmptyCiphertext: Boolean = true
+    ) {
+        val safePayload = requireNonNullObjectField<AesGcmCiphertext>(payload, "payload")
+        val algorithm = requireNonNullStringField(safePayload.algorithm, "algorithm")
+        val nonceBase64 = requireNonNullStringField(safePayload.nonceBase64, "nonceBase64")
+        val ciphertextBase64 = requireNonNullStringField(safePayload.ciphertextBase64, "ciphertextBase64")
+        val authTagBase64 = requireNonNullStringField(safePayload.authTagBase64, "authTagBase64")
+
+        if (algorithm != CryptoConfig.CIPHER_ALGORITHM_AES_GCM) {
+            throw CryptoException.InvalidCryptoInputException("Algoritmo de cifragem não suportado.")
+        }
+        val nonce = decodeBase64Strict(nonceBase64)
+        val ciphertext = decodeBase64Strict(ciphertextBase64, allowEmpty = allowEmptyCiphertext)
+        val tag = decodeBase64Strict(authTagBase64)
+        try {
+            if (nonce.size != CryptoConfig.GCM_NONCE_SIZE_BYTES) {
+                throw CryptoException.InvalidCryptoInputException("Nonce com tamanho inválido.")
+            }
+            if (!allowEmptyCiphertext && ciphertext.isEmpty()) {
+                throw CryptoException.InvalidCryptoInputException("Ciphertext obrigatório não pode ser vazio.")
+            }
+            if (tag.size != CryptoConfig.GCM_TAG_SIZE_BYTES) {
+                throw CryptoException.InvalidCryptoInputException("Tag de autenticação com tamanho inválido.")
+            }
+        } finally {
+            wipe(nonce, ciphertext, tag)
+        }
+    }
+
+    fun validateProtectedDekEnvelope(envelope: ProtectedDekEnvelope) {
+        val safeEnvelope = requireNonNullObjectField<ProtectedDekEnvelope>(envelope, "protectedDekEnvelope")
+        val cipherAlgorithm = requireNonNullStringField(safeEnvelope.cipherAlgorithm, "cipherAlgorithm")
+        val kdfParams = requireNonNullObjectField<KdfParams>(safeEnvelope.kdfParams, "kdfParams")
+        val dekNonceBase64 = requireNonNullStringField(safeEnvelope.dekNonceBase64, "dekNonceBase64")
+        val wrappedDekBase64 = requireNonNullStringField(safeEnvelope.wrappedDekBase64, "wrappedDekBase64")
+        val dekAuthTagBase64 = requireNonNullStringField(safeEnvelope.dekAuthTagBase64, "dekAuthTagBase64")
+
+        validateCryptoVersions(safeEnvelope.cryptoVersion, safeEnvelope.payloadSchemaVersion)
+        if (cipherAlgorithm != CryptoConfig.CIPHER_ALGORITHM_AES_GCM) {
+            throw CryptoException.InvalidCryptoInputException("Algoritmo de proteção da DEK não suportado.")
+        }
+        validateKdfParams(kdfParams)
+
+        val dekNonce = decodeBase64Strict(dekNonceBase64)
+        val wrappedDek = decodeBase64Strict(wrappedDekBase64, allowEmpty = false)
+        val dekTag = decodeBase64Strict(dekAuthTagBase64)
+        try {
+            if (dekNonce.size != CryptoConfig.GCM_NONCE_SIZE_BYTES) {
+                throw CryptoException.InvalidCryptoInputException("Nonce da DEK com tamanho inválido.")
+            }
+            if (wrappedDek.size != CryptoConfig.AES_KEY_SIZE_BYTES) {
+                throw CryptoException.InvalidCryptoInputException("DEK envelopada com tamanho inválido.")
+            }
+            if (dekTag.size != CryptoConfig.GCM_TAG_SIZE_BYTES) {
+                throw CryptoException.InvalidCryptoInputException("Tag de autenticação da DEK com tamanho inválido.")
+            }
+        } finally {
+            wipe(dekNonce, wrappedDek, dekTag)
+        }
+    }
+
+    fun validateEncryptedNoteEnvelope(envelope: EncryptedNoteEnvelope) {
+        val safeEnvelope = requireNonNullObjectField<EncryptedNoteEnvelope>(envelope, "encryptedNoteEnvelope")
+        // Garante presença de todos os campos String antes de reconstruir partes ou validar versões.
+        requireNonNullStringField(safeEnvelope.algorithm, "algorithm")
+        requireNonNullStringField(safeEnvelope.kdfId, "kdfId")
+        requireNonNullStringField(safeEnvelope.saltBase64, "saltBase64")
+        requireNonNullStringField(safeEnvelope.nonceBase64, "nonceBase64")
+        requireNonNullStringField(safeEnvelope.ciphertextBase64, "ciphertextBase64")
+        requireNonNullStringField(safeEnvelope.authTagBase64, "authTagBase64")
+        requireNonNullStringField(safeEnvelope.wrappedDekBase64, "wrappedDekBase64")
+        requireNonNullStringField(safeEnvelope.dekNonceBase64, "dekNonceBase64")
+        requireNonNullStringField(safeEnvelope.dekAuthTagBase64, "dekAuthTagBase64")
+
+        validateCryptoVersions(safeEnvelope.cryptoVersion, safeEnvelope.payloadSchemaVersion)
+        validateProtectedDekEnvelope(safeEnvelope.toProtectedDekEnvelope())
+        validateAesGcmCiphertext(safeEnvelope.toContentCiphertext(), allowEmptyCiphertext = true)
     }
 
     fun deriveKek(password: String, params: KdfParams): ByteArray {
@@ -143,10 +249,12 @@ object CryptoManager {
         validateKdfParams(params)
         val salt = decodeBase64Strict(params.saltBase64)
         var spec: PBEKeySpec? = null
+        var derivedKey: SecretKey? = null
         return try {
             spec = PBEKeySpec(password, salt, params.iterations, params.keyLengthBits)
             val factory = SecretKeyFactory.getInstance(params.kdfAlgorithm)
-            val encoded = factory.generateSecret(spec).encoded
+            derivedKey = factory.generateSecret(spec)
+            val encoded = derivedKey.encoded
                 ?: throw CryptoException.CryptoProviderException()
             if (encoded.size != CryptoConfig.AES_KEY_SIZE_BYTES) {
                 wipe(encoded)
@@ -163,6 +271,7 @@ object CryptoManager {
             throw CryptoException.CryptoProviderException()
         } finally {
             spec?.clearPassword()
+            destroyKeyBestEffort(derivedKey)
             wipe(salt)
         }
     }
@@ -211,22 +320,25 @@ object CryptoManager {
         verifyPlatformCompatibility()
         validateAesKey(key)
         val nonce = generateNonce()
+        var keySpec: SecretKeySpec? = null
         return try {
             val cipher = Cipher.getInstance(CryptoConfig.CIPHER_ALGORITHM_AES_GCM)
-            val keySpec = SecretKeySpec(key, CryptoConfig.AES_ALGORITHM)
+            keySpec = SecretKeySpec(key, CryptoConfig.AES_ALGORITHM)
             val gcmSpec = GCMParameterSpec(CryptoConfig.GCM_TAG_SIZE_BITS, nonce)
             cipher.init(Cipher.ENCRYPT_MODE, keySpec, gcmSpec)
             if (aad.isNotEmpty()) {
                 cipher.updateAAD(aad)
             }
             val output = cipher.doFinal(plaintext)
-            if (output.size < CryptoConfig.GCM_TAG_SIZE_BYTES) {
-                throw CryptoException.CryptoProviderException()
-            }
-            val splitIndex = output.size - CryptoConfig.GCM_TAG_SIZE_BYTES
-            val ciphertext = output.copyOfRange(0, splitIndex)
-            val tag = output.copyOfRange(splitIndex, output.size)
+            var ciphertext: ByteArray? = null
+            var tag: ByteArray? = null
             try {
+                if (output.size < CryptoConfig.GCM_TAG_SIZE_BYTES) {
+                    throw CryptoException.CryptoProviderException()
+                }
+                val splitIndex = output.size - CryptoConfig.GCM_TAG_SIZE_BYTES
+                ciphertext = output.copyOfRange(0, splitIndex)
+                tag = output.copyOfRange(splitIndex, output.size)
                 AesGcmCiphertext(
                     algorithm = CryptoConfig.CIPHER_ALGORITHM_AES_GCM,
                     nonceBase64 = encodeBase64(nonce),
@@ -241,6 +353,7 @@ object CryptoManager {
         } catch (e: GeneralSecurityException) {
             throw CryptoException.CryptoProviderException()
         } finally {
+            destroyKeyBestEffort(keySpec)
             wipe(nonce)
         }
     }
@@ -252,26 +365,19 @@ object CryptoManager {
     ): ByteArray {
         verifyPlatformCompatibility()
         validateAesKey(key)
-        if (payload.algorithm != CryptoConfig.CIPHER_ALGORITHM_AES_GCM) {
-            throw CryptoException.InvalidCryptoInputException("Algoritmo de cifragem não suportado.")
-        }
+        validateAesGcmCiphertext(payload, allowEmptyCiphertext = true)
         val nonce = decodeBase64Strict(payload.nonceBase64)
         val ciphertext = decodeBase64Strict(payload.ciphertextBase64, allowEmpty = true)
         val tag = decodeBase64Strict(payload.authTagBase64)
         var combined: ByteArray? = null
+        var keySpec: SecretKeySpec? = null
         return try {
-            if (nonce.size != CryptoConfig.GCM_NONCE_SIZE_BYTES) {
-                throw CryptoException.InvalidCryptoInputException("Nonce com tamanho inválido.")
-            }
-            if (tag.size != CryptoConfig.GCM_TAG_SIZE_BYTES) {
-                throw CryptoException.InvalidCryptoInputException("Tag de autenticação com tamanho inválido.")
-            }
             combined = ByteArray(ciphertext.size + tag.size)
             System.arraycopy(ciphertext, 0, combined, 0, ciphertext.size)
             System.arraycopy(tag, 0, combined, ciphertext.size, tag.size)
 
             val cipher = Cipher.getInstance(CryptoConfig.CIPHER_ALGORITHM_AES_GCM)
-            val keySpec = SecretKeySpec(key, CryptoConfig.AES_ALGORITHM)
+            keySpec = SecretKeySpec(key, CryptoConfig.AES_ALGORITHM)
             val gcmSpec = GCMParameterSpec(CryptoConfig.GCM_TAG_SIZE_BITS, nonce)
             cipher.init(Cipher.DECRYPT_MODE, keySpec, gcmSpec)
             if (aad.isNotEmpty()) {
@@ -285,6 +391,7 @@ object CryptoManager {
         } catch (e: GeneralSecurityException) {
             throw CryptoException.InvalidPasswordOrCorruptedDataException()
         } finally {
+            destroyKeyBestEffort(keySpec)
             wipe(nonce, ciphertext, tag, combined)
         }
     }
@@ -363,10 +470,14 @@ object CryptoManager {
         cryptoVersion: Int = CryptoConfig.CRYPTO_VERSION_V1,
         payloadSchemaVersion: Int = CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1
     ): ProtectedDekEnvelope {
+        verifyPlatformCompatibility()
         validateCryptoVersions(cryptoVersion, payloadSchemaVersion)
+        if (password.isEmpty()) {
+            throw CryptoException.InvalidCryptoInputException("Senha vazia não é permitida.")
+        }
         validateAesKey(dek)
-        val params = createKdfParams(iterations = iterations)
-        val kek = deriveKek(password, params)
+        validateIterations(iterations)
+
         val aad = buildAad(
             AadContext(
                 noteId = noteId,
@@ -374,11 +485,15 @@ object CryptoManager {
                 cryptoVersion = cryptoVersion,
                 payloadSchemaVersion = payloadSchemaVersion,
                 algorithm = CryptoConfig.CIPHER_ALGORITHM_AES_GCM,
-                kdfId = params.kdfAlgorithm,
-                iterations = params.iterations
+                kdfId = CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256,
+                iterations = iterations
             )
         )
+        var params: KdfParams? = null
+        var kek: ByteArray? = null
         return try {
+            params = createKdfParams(iterations = iterations)
+            kek = deriveKek(password, params)
             val wrapped = encryptAesGcm(kek, dek, aad)
             ProtectedDekEnvelope(
                 cryptoVersion = cryptoVersion,
@@ -412,9 +527,12 @@ object CryptoManager {
         envelope: ProtectedDekEnvelope,
         password: CharArray
     ): ByteArray {
-        validateCryptoVersions(envelope.cryptoVersion, envelope.payloadSchemaVersion)
-        validateKdfParams(envelope.kdfParams)
-        val kek = deriveKek(password, envelope.kdfParams)
+        verifyPlatformCompatibility()
+        if (password.isEmpty()) {
+            throw CryptoException.InvalidCryptoInputException("Senha vazia não é permitida.")
+        }
+        validateProtectedDekEnvelope(envelope)
+
         val aad = buildAad(
             AadContext(
                 noteId = noteId,
@@ -426,7 +544,9 @@ object CryptoManager {
                 iterations = envelope.kdfParams.iterations
             )
         )
+        var kek: ByteArray? = null
         return try {
+            kek = deriveKek(password, envelope.kdfParams)
             val dekBytes = decryptAesGcm(
                 key = kek,
                 payload = AesGcmCiphertext(
@@ -512,7 +632,7 @@ object CryptoManager {
         envelope: EncryptedNoteEnvelope,
         password: CharArray
     ): String {
-        validateCryptoVersions(envelope.cryptoVersion, envelope.payloadSchemaVersion)
+        validateEncryptedNoteEnvelope(envelope)
         val dek = unwrapDekWithPassword(noteId, envelope.toProtectedDekEnvelope(), password)
         return try {
             decryptTextWithDek(
@@ -553,7 +673,11 @@ object CryptoManager {
         newPassword: CharArray,
         newIterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS
     ): EncryptedNoteEnvelope {
-        validateCryptoVersions(envelope.cryptoVersion, envelope.payloadSchemaVersion)
+        if (newPassword.isEmpty()) {
+            throw CryptoException.InvalidCryptoInputException("Nova senha vazia não é permitida.")
+        }
+        validateIterations(newIterations)
+        validateEncryptedNoteEnvelope(envelope)
         val dek = unwrapDekWithPassword(noteId, envelope.toProtectedDekEnvelope(), currentPassword)
         return try {
             val nextDekEnvelope = wrapDekWithPassword(
@@ -570,6 +694,81 @@ object CryptoManager {
         }
     }
 
+    fun toJson(params: KdfParams): String {
+        validateKdfParams(params)
+        return strictGson.toJson(params)
+    }
+
+    fun toJson(ciphertext: AesGcmCiphertext, allowEmptyCiphertext: Boolean = true): String {
+        validateAesGcmCiphertext(ciphertext, allowEmptyCiphertext = allowEmptyCiphertext)
+        return strictGson.toJson(ciphertext)
+    }
+
+    fun toJson(envelope: ProtectedDekEnvelope): String {
+        validateProtectedDekEnvelope(envelope)
+        return strictGson.toJson(envelope)
+    }
+
+    fun toJson(envelope: EncryptedNoteEnvelope): String {
+        validateEncryptedNoteEnvelope(envelope)
+        return strictGson.toJson(envelope)
+    }
+
+    fun parseKdfParamsJson(json: String): KdfParams {
+        val obj = parseJsonObjectStrict(json)
+        return parseKdfParamsObject(obj).also(::validateKdfParams)
+    }
+
+    fun parseAesGcmCiphertextJson(
+        json: String,
+        allowEmptyCiphertext: Boolean = true
+    ): AesGcmCiphertext {
+        val obj = parseJsonObjectStrict(json)
+        val payload = AesGcmCiphertext(
+            algorithm = requireJsonString(obj, "algorithm"),
+            nonceBase64 = requireJsonString(obj, "nonceBase64"),
+            ciphertextBase64 = requireJsonString(obj, "ciphertextBase64"),
+            authTagBase64 = requireJsonString(obj, "authTagBase64")
+        )
+        validateAesGcmCiphertext(payload, allowEmptyCiphertext = allowEmptyCiphertext)
+        return payload
+    }
+
+    fun parseProtectedDekEnvelopeJson(json: String): ProtectedDekEnvelope {
+        val obj = parseJsonObjectStrict(json)
+        val envelope = ProtectedDekEnvelope(
+            cryptoVersion = requireJsonInt(obj, "cryptoVersion"),
+            payloadSchemaVersion = requireJsonInt(obj, "payloadSchemaVersion"),
+            cipherAlgorithm = requireJsonString(obj, "cipherAlgorithm"),
+            kdfParams = parseKdfParamsObject(requireJsonObjectField(obj, "kdfParams")),
+            dekNonceBase64 = requireJsonString(obj, "dekNonceBase64"),
+            wrappedDekBase64 = requireJsonString(obj, "wrappedDekBase64"),
+            dekAuthTagBase64 = requireJsonString(obj, "dekAuthTagBase64")
+        )
+        validateProtectedDekEnvelope(envelope)
+        return envelope
+    }
+
+    fun parseEncryptedNoteEnvelopeJson(json: String): EncryptedNoteEnvelope {
+        val obj = parseJsonObjectStrict(json)
+        val envelope = EncryptedNoteEnvelope(
+            cryptoVersion = requireJsonInt(obj, "cryptoVersion"),
+            payloadSchemaVersion = requireJsonInt(obj, "payloadSchemaVersion"),
+            algorithm = requireJsonString(obj, "algorithm"),
+            kdfId = requireJsonString(obj, "kdfId"),
+            iterations = requireJsonInt(obj, "iterations"),
+            saltBase64 = requireJsonString(obj, "saltBase64"),
+            nonceBase64 = requireJsonString(obj, "nonceBase64"),
+            ciphertextBase64 = requireJsonString(obj, "ciphertextBase64"),
+            authTagBase64 = requireJsonString(obj, "authTagBase64"),
+            wrappedDekBase64 = requireJsonString(obj, "wrappedDekBase64"),
+            dekNonceBase64 = requireJsonString(obj, "dekNonceBase64"),
+            dekAuthTagBase64 = requireJsonString(obj, "dekAuthTagBase64")
+        )
+        validateEncryptedNoteEnvelope(envelope)
+        return envelope
+    }
+
     fun wipe(vararg arrays: ByteArray?) {
         for (arr in arrays) {
             arr?.fill(0)
@@ -579,6 +778,28 @@ object CryptoManager {
     fun wipeChars(vararg arrays: CharArray?) {
         for (arr in arrays) {
             arr?.fill('\u0000')
+        }
+    }
+
+    private fun destroyKeyBestEffort(key: Any?) {
+        if (key is Destroyable) {
+            try {
+                if (!key.isDestroyed) {
+                    key.destroy()
+                }
+            } catch (_: DestroyFailedException) {
+                // Alguns provedores JCA (como SecretKeySpec em certas versões) não suportam destroy().
+            } catch (_: UnsupportedOperationException) {
+                // Limpeza best-effort: nunca falhar o fluxo por limitação do provedor.
+            }
+        }
+    }
+
+    private fun validateIterations(iterations: Int) {
+        if (iterations < CryptoConfig.MIN_PBKDF2_ITERATIONS ||
+            iterations > CryptoConfig.MAX_PBKDF2_ITERATIONS
+        ) {
+            throw CryptoException.InvalidKdfParametersException("Número de iterações fora do intervalo permitido.")
         }
     }
 
@@ -597,6 +818,83 @@ object CryptoManager {
         }
     }
 
+    private fun parseKdfParamsObject(obj: JsonObject): KdfParams = KdfParams(
+        kdfAlgorithm = requireJsonString(obj, "kdfAlgorithm"),
+        iterations = requireJsonInt(obj, "iterations"),
+        keyLengthBits = requireJsonInt(obj, "keyLengthBits"),
+        saltBase64 = requireJsonString(obj, "saltBase64")
+    )
+
+    private fun parseJsonObjectStrict(json: String): JsonObject {
+        val safeJson = requireNonNullStringField(json, "json")
+        if (safeJson.isBlank()) {
+            throw CryptoException.InvalidCryptoInputException("JSON criptográfico vazio.")
+        }
+        val reader = JsonReader(StringReader(safeJson)).apply {
+            isLenient = false
+        }
+        val element = try {
+            JsonParser.parseReader(reader)
+        } catch (_: JsonParseException) {
+            throw CryptoException.InvalidCryptoInputException("JSON criptográfico malformado.")
+        } catch (_: MalformedJsonException) {
+            throw CryptoException.InvalidCryptoInputException("JSON criptográfico malformado.")
+        } catch (_: IOException) {
+            throw CryptoException.InvalidCryptoInputException("Falha ao ler JSON criptográfico.")
+        }
+        if (!element.isJsonObject) {
+            throw CryptoException.InvalidCryptoInputException("Estrutura JSON criptográfica deve ser um objeto.")
+        }
+        try {
+            if (reader.peek() != JsonToken.END_DOCUMENT) {
+                throw CryptoException.InvalidCryptoInputException("JSON criptográfico contém dados extras após o objeto.")
+            }
+        } catch (_: MalformedJsonException) {
+            throw CryptoException.InvalidCryptoInputException("JSON criptográfico malformado.")
+        } catch (_: IOException) {
+            throw CryptoException.InvalidCryptoInputException("Falha ao ler JSON criptográfico.")
+        }
+        return element.asJsonObject
+    }
+
+    private fun requireJsonString(obj: JsonObject, key: String): String {
+        if (!obj.has(key)) {
+            throw CryptoException.InvalidCryptoInputException("Campo obrigatório ausente no JSON: $key.")
+        }
+        val el = obj.get(key)
+        if (el == null || el.isJsonNull || !el.isJsonPrimitive || !el.asJsonPrimitive.isString) {
+            throw CryptoException.InvalidCryptoInputException("Campo textual inválido ou nulo no JSON: $key.")
+        }
+        return el.asString
+    }
+
+    private fun requireJsonInt(obj: JsonObject, key: String): Int {
+        if (!obj.has(key)) {
+            throw CryptoException.InvalidCryptoInputException("Campo obrigatório ausente no JSON: $key.")
+        }
+        val el = obj.get(key)
+        if (el == null || el.isJsonNull || !el.isJsonPrimitive) {
+            throw CryptoException.InvalidCryptoInputException("Campo numérico inválido ou nulo no JSON: $key.")
+        }
+        val prim = el.asJsonPrimitive
+        if (!prim.isNumber) {
+            throw CryptoException.InvalidCryptoInputException("Campo numérico inválido no JSON: $key.")
+        }
+        return prim.asString.toIntOrNull()
+            ?: throw CryptoException.InvalidCryptoInputException("Campo inteiro inválido no JSON: $key.")
+    }
+
+    private fun requireJsonObjectField(obj: JsonObject, key: String): JsonObject {
+        if (!obj.has(key)) {
+            throw CryptoException.InvalidCryptoInputException("Objeto obrigatório ausente no JSON: $key.")
+        }
+        val el = obj.get(key)
+        if (el == null || el.isJsonNull || !el.isJsonObject) {
+            throw CryptoException.InvalidCryptoInputException("Objeto inválido ou nulo no JSON: $key.")
+        }
+        return el.asJsonObject
+    }
+
     private fun writeLengthPrefixedUtf8(dos: DataOutputStream, value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)
         dos.writeInt(bytes.size)
@@ -607,15 +905,16 @@ object CryptoManager {
         Base64.getEncoder().encodeToString(bytes)
 
     private fun decodeBase64Strict(encoded: String, allowEmpty: Boolean = false): ByteArray {
-        if (encoded.isEmpty()) {
+        val safeEncoded = requireNonNullStringField(encoded, "base64")
+        if (safeEncoded.isEmpty()) {
             if (allowEmpty) return ByteArray(0)
             throw CryptoException.InvalidCryptoInputException("Entrada Base64 vazia.")
         }
-        if (encoded.isBlank()) {
+        if (safeEncoded.isBlank()) {
             throw CryptoException.InvalidCryptoInputException("Entrada Base64 vazia.")
         }
         return try {
-            Base64.getDecoder().decode(encoded)
+            Base64.getDecoder().decode(safeEncoded)
         } catch (_: IllegalArgumentException) {
             throw CryptoException.InvalidCryptoInputException("Entrada Base64 malformada.")
         }

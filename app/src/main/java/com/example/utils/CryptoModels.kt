@@ -71,6 +71,7 @@ data class AesGcmCiphertext(
 
 /**
  * Envelope versionado da DEK protegida pela KEK derivada da senha.
+ * Na versão V1, exige exclusivamente chave AES de 256 bits (`CryptoConfig.AES_KEY_SIZE_BITS`).
  */
 data class ProtectedDekEnvelope(
     val cryptoVersion: Int = CryptoConfig.CRYPTO_VERSION_V1,
@@ -85,6 +86,11 @@ data class ProtectedDekEnvelope(
 /**
  * Estrutura versionada completa contendo material criptográfico de conteúdo + envelope da DEK.
  * Projetada para serialização futura sem dependência de constantes globais implícitas.
+ *
+ * Política V1: o formato V1 (`cryptoVersion = 1`, `payloadSchemaVersion = 1`) fixa o uso exclusivo
+ * de chaves AES de 256 bits (`CryptoConfig.AES_KEY_SIZE_BITS`) tanto para KEK quanto para DEK;
+ * por compatibilidade do formato V1, não há campo `keyLengthBits` separado nesta estrutura e
+ * qualquer versão diferente é rejeitada antes de reconstruir `ProtectedDekEnvelope`.
  */
 data class EncryptedNoteEnvelope(
     val cryptoVersion: Int = CryptoConfig.CRYPTO_VERSION_V1,
@@ -100,47 +106,96 @@ data class EncryptedNoteEnvelope(
     val dekNonceBase64: String,
     val dekAuthTagBase64: String
 ) {
-    fun toProtectedDekEnvelope(): ProtectedDekEnvelope = ProtectedDekEnvelope(
-        cryptoVersion = cryptoVersion,
-        payloadSchemaVersion = payloadSchemaVersion,
-        cipherAlgorithm = algorithm,
-        kdfParams = KdfParams(
-            kdfAlgorithm = kdfId,
-            iterations = iterations,
-            keyLengthBits = CryptoConfig.AES_KEY_SIZE_BITS,
-            saltBase64 = saltBase64
-        ),
-        dekNonceBase64 = dekNonceBase64,
-        wrappedDekBase64 = wrappedDekBase64,
-        dekAuthTagBase64 = dekAuthTagBase64
-    )
+    /**
+     * Reconstrói o envelope da DEK garantindo versão V1 compatível (AES-256 obrigatório)
+     * e proteção contra campos nulos eventualmente injetados por desserialização reflexiva.
+     */
+    fun toProtectedDekEnvelope(): ProtectedDekEnvelope {
+        if (cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1) {
+            throw CryptoException.UnsupportedCryptoVersionException()
+        }
+        if (payloadSchemaVersion != CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1) {
+            throw CryptoException.UnsupportedCryptoVersionException("Versão de esquema do payload não suportada.")
+        }
+        val safeAlgorithm = requireNonNullStringField(algorithm, "algorithm")
+        val safeKdfId = requireNonNullStringField(kdfId, "kdfId")
+        val safeSalt = requireNonNullStringField(saltBase64, "saltBase64")
+        val safeDekNonce = requireNonNullStringField(dekNonceBase64, "dekNonceBase64")
+        val safeWrappedDek = requireNonNullStringField(wrappedDekBase64, "wrappedDekBase64")
+        val safeDekAuthTag = requireNonNullStringField(dekAuthTagBase64, "dekAuthTagBase64")
+        return ProtectedDekEnvelope(
+            cryptoVersion = cryptoVersion,
+            payloadSchemaVersion = payloadSchemaVersion,
+            cipherAlgorithm = safeAlgorithm,
+            kdfParams = KdfParams(
+                kdfAlgorithm = safeKdfId,
+                iterations = iterations,
+                keyLengthBits = CryptoConfig.AES_KEY_SIZE_BITS,
+                saltBase64 = safeSalt
+            ),
+            dekNonceBase64 = safeDekNonce,
+            wrappedDekBase64 = safeWrappedDek,
+            dekAuthTagBase64 = safeDekAuthTag
+        )
+    }
 
     fun toContentCiphertext(): AesGcmCiphertext = AesGcmCiphertext(
-        algorithm = algorithm,
-        nonceBase64 = nonceBase64,
-        ciphertextBase64 = ciphertextBase64,
-        authTagBase64 = authTagBase64
+        algorithm = requireNonNullStringField(algorithm, "algorithm"),
+        nonceBase64 = requireNonNullStringField(nonceBase64, "nonceBase64"),
+        ciphertextBase64 = requireNonNullStringField(ciphertextBase64, "ciphertextBase64"),
+        authTagBase64 = requireNonNullStringField(authTagBase64, "authTagBase64")
     )
 
     companion object {
         fun fromParts(
             dekEnvelope: ProtectedDekEnvelope,
             contentCiphertext: AesGcmCiphertext
-        ): EncryptedNoteEnvelope = EncryptedNoteEnvelope(
-            cryptoVersion = dekEnvelope.cryptoVersion,
-            payloadSchemaVersion = dekEnvelope.payloadSchemaVersion,
-            algorithm = contentCiphertext.algorithm,
-            kdfId = dekEnvelope.kdfParams.kdfAlgorithm,
-            iterations = dekEnvelope.kdfParams.iterations,
-            saltBase64 = dekEnvelope.kdfParams.saltBase64,
-            nonceBase64 = contentCiphertext.nonceBase64,
-            ciphertextBase64 = contentCiphertext.ciphertextBase64,
-            authTagBase64 = contentCiphertext.authTagBase64,
-            wrappedDekBase64 = dekEnvelope.wrappedDekBase64,
-            dekNonceBase64 = dekEnvelope.dekNonceBase64,
-            dekAuthTagBase64 = dekEnvelope.dekAuthTagBase64
-        )
+        ): EncryptedNoteEnvelope {
+            if (dekEnvelope.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1) {
+                throw CryptoException.UnsupportedCryptoVersionException()
+            }
+            if (dekEnvelope.payloadSchemaVersion != CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1) {
+                throw CryptoException.UnsupportedCryptoVersionException("Versão de esquema do payload não suportada.")
+            }
+            val safeKdfParams = requireNonNullObjectField<KdfParams>(dekEnvelope.kdfParams, "kdfParams")
+            if (safeKdfParams.keyLengthBits != CryptoConfig.AES_KEY_SIZE_BITS) {
+                throw CryptoException.InvalidKdfParametersException("Versão V1 exige chave de exatamente 256 bits.")
+            }
+            val safeContentAlg = requireNonNullStringField(contentCiphertext.algorithm, "algorithm")
+            val safeDekAlg = requireNonNullStringField(dekEnvelope.cipherAlgorithm, "cipherAlgorithm")
+            if (safeContentAlg != safeDekAlg) {
+                throw CryptoException.InvalidCryptoInputException("Algoritmos incompatíveis entre conteúdo e envelope da DEK.")
+            }
+            return EncryptedNoteEnvelope(
+                cryptoVersion = dekEnvelope.cryptoVersion,
+                payloadSchemaVersion = dekEnvelope.payloadSchemaVersion,
+                algorithm = safeContentAlg,
+                kdfId = requireNonNullStringField(safeKdfParams.kdfAlgorithm, "kdfAlgorithm"),
+                iterations = safeKdfParams.iterations,
+                saltBase64 = requireNonNullStringField(safeKdfParams.saltBase64, "saltBase64"),
+                nonceBase64 = requireNonNullStringField(contentCiphertext.nonceBase64, "nonceBase64"),
+                ciphertextBase64 = requireNonNullStringField(contentCiphertext.ciphertextBase64, "ciphertextBase64"),
+                authTagBase64 = requireNonNullStringField(contentCiphertext.authTagBase64, "authTagBase64"),
+                wrappedDekBase64 = requireNonNullStringField(dekEnvelope.wrappedDekBase64, "wrappedDekBase64"),
+                dekNonceBase64 = requireNonNullStringField(dekEnvelope.dekNonceBase64, "dekNonceBase64"),
+                dekAuthTagBase64 = requireNonNullStringField(dekEnvelope.dekAuthTagBase64, "dekAuthTagBase64")
+            )
+        }
     }
+}
+
+internal fun requireNonNullStringField(value: Any?, fieldName: String): String {
+    if (value == null || value !is String) {
+        throw CryptoException.InvalidCryptoInputException("Campo obrigatório ausente ou nulo: $fieldName.")
+    }
+    return value
+}
+
+internal inline fun <reified T : Any> requireNonNullObjectField(value: Any?, fieldName: String): T {
+    if (value == null || value !is T) {
+        throw CryptoException.InvalidCryptoInputException("Campo obrigatório ausente ou nulo: $fieldName.")
+    }
+    return value
 }
 
 /**
