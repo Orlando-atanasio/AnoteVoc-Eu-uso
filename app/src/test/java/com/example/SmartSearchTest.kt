@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -1722,6 +1725,56 @@ class SmartSearchTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("editor_wallpaper_background").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `ruled lines body slot extends all the way down to editor footer`() {
+        val note = sampleNotes[0].copy(body = "", pageBackground = "lines")
+        composeRule.setContent {
+            AnoteVoceTheme {
+                com.example.ui.screens.NoteEditorScreen(
+                    note = note,
+                    folderName = "Notas",
+                    movableFolders = emptyList(),
+                    canUndo = false,
+                    canRedo = false,
+                    editorRevision = 0,
+                    onBack = {},
+                    onUpdateTitle = {},
+                    onUpdateBodyAndSpans = { _, _, _, _, _ -> },
+                    onUpdateBodyWithTables = { _, _, _, _, _ -> },
+                    onUpdateFormat = {},
+                    onUpdatePageBackground = {},
+                    onUpdatePageColor = {},
+                    onUpdateChecklist = { _, _ -> },
+                    onUpdateTable = { _, _, _, _ -> },
+                    onUpdateTables = { _, _ -> },
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { true },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onShowToast = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val bodyBounds = composeRule.onNodeWithTag("editor_body_input").fetchSemanticsNode().boundsInRoot
+        val toolbarBounds = composeRule.onNodeWithTag("toolbar_color_button").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected body slot height to stretch well past 360dp on 891dp screen, got height=${bodyBounds.height}",
+            bodyBounds.height >= 600f
+        )
+        assertTrue(
+            "Expected body slot bottom (${bodyBounds.bottom}) to reach near toolbar (${toolbarBounds.top})",
+            bodyBounds.bottom >= toolbarBounds.top - 12f
+        )
     }
 }
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -97,6 +98,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -1753,14 +1756,31 @@ fun NoteEditorScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (activeWallpaper == null) Modifier.background(pageLightBg) else Modifier)
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
+            val viewportHeight = maxHeight
+            val density = LocalDensity.current
+            var lastSlotTopPx by remember(note.id) { mutableIntStateOf(0) }
+            val lastSlotKey = slotDescriptors.lastOrNull()?.key
+            val extraBelowDp = (if (!note.subtitle.isNullOrBlank()) 44.dp else 0.dp) +
+                (if (scanBitmap != null) 104.dp else 0.dp)
+            val bottomContentPadDp = if (showLines && extraBelowDp == 0.dp) 0.dp else 14.dp
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 14.dp,
+                        bottom = bottomContentPadDp
+                    )
+            ) {
             // Note Title (never altered by B/I/U/S body formatting buttons)
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (note.title.isEmpty()) {
@@ -1818,10 +1838,35 @@ fun NoteEditorScreen(
                 )
                 val textLayout = slotTextLayouts[desc.key]
 
+                val isLastBodySlot = desc.key == lastSlotKey
+                val effectiveMinHeight = if (isLastBodySlot) {
+                    val topOffsetDp = if (lastSlotTopPx > 0) {
+                        with(density) { lastSlotTopPx.toDp() }
+                    } else if (blocks.isEmpty()) {
+                        74.dp
+                    } else {
+                        240.dp
+                    }
+                    (viewportHeight - 14.dp - topOffsetDp - bottomContentPadDp - extraBelowDp)
+                        .coerceAtLeast(desc.minHeight)
+                } else {
+                    desc.minHeight
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = desc.minHeight)
+                        .then(
+                            if (isLastBodySlot) {
+                                Modifier.onGloballyPositioned { coords ->
+                                    val yPx = coords.positionInParent().y.toInt().coerceAtLeast(0)
+                                    if (yPx != lastSlotTopPx) {
+                                        lastSlotTopPx = yPx
+                                    }
+                                }
+                            } else Modifier
+                        )
+                        .heightIn(min = effectiveMinHeight)
                         .then(
                             if (showLines) {
                                 Modifier.drawBehind {
@@ -1894,7 +1939,7 @@ fun NoteEditorScreen(
                         onTextLayout = { slotTextLayouts[desc.key] = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = desc.minHeight)
+                            .heightIn(min = effectiveMinHeight)
                             .onFocusChanged { state ->
                                 if (state.isFocused) {
                                     focusedSlotKey = desc.key
@@ -2176,6 +2221,7 @@ fun NoteEditorScreen(
                     }
                 }
             }
+        }
         }
     }
     }
