@@ -23,7 +23,7 @@ import java.util.Base64
 class CryptoManagerTest {
 
     // =========================================================================
-    // 1. TESTES DE KDF (PBKDF2WithHmacSHA256)
+    // 1. TESTES DE KDF (PBKDF2-HMAC-SHA256-UTF8)
     // =========================================================================
 
     @Test
@@ -86,7 +86,7 @@ class CryptoManagerTest {
         assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
             CryptoManager.validateKdfParams(
                 KdfParams(
-                    kdfAlgorithm = CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256,
+                    kdfAlgorithm = CryptoConfig.KDF_ID_PBKDF2_HMAC_SHA256_UTF8,
                     iterations = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS,
                     keyLengthBits = 128,
                     saltBase64 = validSalt
@@ -524,7 +524,10 @@ class CryptoManagerTest {
         assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
             CryptoManager.decryptNoteWithPassword("note-json-strict", gsonCorruptedEmpty, "SenhaJson#2026")
         }
-        val gsonCorruptedKdf = Gson().fromJson("""{"kdfAlgorithm":"PBKDF2WithHmacSHA256","iterations":210000,"keyLengthBits":256}""", KdfParams::class.java)
+        val gsonCorruptedKdf = Gson().fromJson(
+            """{"kdfAlgorithm":"${CryptoConfig.KDF_ID_PBKDF2_HMAC_SHA256_UTF8}","iterations":210000,"keyLengthBits":256}""",
+            KdfParams::class.java
+        )
         assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
             CryptoManager.validateKdfParams(gsonCorruptedKdf)
         }
@@ -590,17 +593,21 @@ class CryptoManagerTest {
                 CryptoManager.unwrapDekWithPassword("", validEnvelope, "SenhaValida#1")
             }
 
-            // wrappedDekBase64 vazio deve ser rejeitado antes de derivar KEK (mesmo com MAX_PBKDF2_ITERATIONS)
+            // wrappedDekBase64 vazio deve ser rejeitado deterministicamente antes de derivar KEK
             val emptyWrappedEnvelope = validEnvelope.copy(
                 wrappedDekBase64 = "",
                 kdfParams = validEnvelope.kdfParams.copy(iterations = CryptoConfig.MAX_PBKDF2_ITERATIONS)
             )
-            val t0 = System.nanoTime()
-            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.unwrapDekWithPassword("note-early-val", emptyWrappedEnvelope, "SenhaValida#1")
+            var pbkdf2Executions = 0
+            CryptoManager.onPbkdf2ExecutionStartedForTest = { pbkdf2Executions++ }
+            try {
+                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                    CryptoManager.unwrapDekWithPassword("note-early-val", emptyWrappedEnvelope, "SenhaValida#1")
+                }
+                assertEquals(0, pbkdf2Executions)
+            } finally {
+                CryptoManager.onPbkdf2ExecutionStartedForTest = null
             }
-            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
-            assertTrue("Rejeição estrutural demorou demais ($elapsedMs ms), indicando execução indevida de KDF", elapsedMs < 1_000.0)
 
             // salt vazio ou malformado e campos Base64 malformados no envelope da DEK
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
@@ -749,6 +756,496 @@ class CryptoManagerTest {
             Base64.getDecoder().decode(original.authTagBase64),
             Base64.getDecoder().decode(rotated.authTagBase64)
         )
+    }
+
+    // =========================================================================
+    // 6. TESTES DA ETAPA 2A.2 — VETORES PBKDF2-HMAC-SHA256-UTF8, SURROGATES E PARSERS
+    // =========================================================================
+
+    @Test
+    fun `pbkdf2 hmac sha256 matches independent rfc reference vectors and 210k unicode vectors`() {
+        // Vetores independentes RFC 7914 §11 / draft-josefsson-pbkdf2-test-vectors (PBKDF2-HMAC-SHA256)
+        assertArrayEquals(
+            hexToBytes("55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"),
+            CryptoManager.derivePbkdf2HmacSha256Raw("passwd".toByteArray(Charsets.UTF_8), "salt".toByteArray(Charsets.UTF_8), 1, 32)
+        )
+        assertArrayEquals(
+            hexToBytes("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"),
+            CryptoManager.derivePbkdf2HmacSha256Raw("password".toByteArray(Charsets.UTF_8), "salt".toByteArray(Charsets.UTF_8), 1, 32)
+        )
+        assertArrayEquals(
+            hexToBytes("ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"),
+            CryptoManager.derivePbkdf2HmacSha256Raw("password".toByteArray(Charsets.UTF_8), "salt".toByteArray(Charsets.UTF_8), 2, 32)
+        )
+        assertArrayEquals(
+            hexToBytes("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"),
+            CryptoManager.derivePbkdf2HmacSha256Raw("password".toByteArray(Charsets.UTF_8), "salt".toByteArray(Charsets.UTF_8), 4096, 32)
+        )
+        assertArrayEquals(
+            hexToBytes("348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"),
+            CryptoManager.derivePbkdf2HmacSha256Raw(
+                "passwordPASSWORDpassword".toByteArray(Charsets.UTF_8),
+                "saltSALTsaltSALTsaltSALTsaltSALTsalt".toByteArray(Charsets.UTF_8),
+                4096,
+                40
+            )
+        )
+
+        // Vetores completos com 210.000 iterações via API pública deriveKek e senhas Unicode UTF-8
+        val utf8SaltParams = CryptoManager.createKdfParams(
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS,
+            saltBytes = "sal-utf8-16bytes".toByteArray(Charsets.UTF_8)
+        )
+        val unicodeVectors = listOf(
+            "CaféComPão#2026" to "f38c62da06e671907282cad28dff14af2e5f442604a88b190d3fbca7b39919b5",
+            "Пароль密码كلمة#1" to "e58085e948bbc3d9a7955b24fe16c3371ae4e9691627dec96dc8ddfa3d8594f1",
+            "Chave🔐🗝️Notas" to "6f41204c7b919a70fc7c2d1615b933eebeb0afafaae7fce3ce70551b08a31954"
+        )
+        for ((password, expectedHex) in unicodeVectors) {
+            val expectedBytes = hexToBytes(expectedHex)
+            val fromString = CryptoManager.deriveKek(password, utf8SaltParams)
+            val chars = password.toCharArray()
+            val fromChars = CryptoManager.deriveKek(chars, utf8SaltParams)
+            CryptoManager.wipeChars(chars)
+            try {
+                assertArrayEquals("Vetor PBKDF2-UTF8 falhou para senha $password", expectedBytes, fromString)
+                assertArrayEquals("CharArray divergiu de String para $password", expectedBytes, fromChars)
+            } finally {
+                CryptoManager.wipe(fromString, fromChars)
+            }
+        }
+
+        // Sensibilidade a alteração de senha, salt e número de iterações
+        val baseKek = CryptoManager.deriveKek("CaféComPão#2026", utf8SaltParams)
+        val otherPassKek = CryptoManager.deriveKek("CaféComPão#2027", utf8SaltParams)
+        val otherSaltKek = CryptoManager.deriveKek(
+            "CaféComPão#2026",
+            CryptoManager.createKdfParams(
+                iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS,
+                saltBytes = "sal-utf8-16byte2".toByteArray(Charsets.UTF_8)
+            )
+        )
+        val otherIterKek = CryptoManager.deriveKek(
+            "CaféComPão#2026",
+            CryptoManager.createKdfParams(
+                iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS + 1,
+                saltBytes = "sal-utf8-16bytes".toByteArray(Charsets.UTF_8)
+            )
+        )
+        try {
+            assertFalse(baseKek.contentEquals(otherPassKek))
+            assertFalse(baseKek.contentEquals(otherSaltKek))
+            assertFalse(baseKek.contentEquals(otherIterKek))
+        } finally {
+            CryptoManager.wipe(baseKek, otherPassKek, otherSaltKek, otherIterKek)
+        }
+    }
+
+    @Test
+    fun `explicit utf8 encoder matches standard utf8 and rejects unpaired utf16 surrogates across apis`() {
+        val validSamples = listOf(
+            "ascii123",
+            "CaféComPão#2026",
+            "Пароль密码كلمة#1",
+            "Chave🔐🗝️Notas",
+            "e\u0301-\u00e9"
+        )
+        for (sample in validSamples) {
+            val encoded = CryptoManager.encodeCharsToUtf8Strict(sample.toCharArray())
+            assertArrayEquals(sample.toByteArray(Charsets.UTF_8), encoded)
+            CryptoManager.wipe(encoded)
+        }
+
+        val params = CryptoManager.createKdfParams(iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS)
+        val validEnvelope = CryptoManager.encryptNoteWithPassword(
+            noteId = "note-surrogate",
+            plaintext = "ok",
+            password = "SenhaValida#1",
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        val invalidCharArrays = listOf(
+            charArrayOf('\uD83D'), // surrogate alto isolado
+            charArrayOf('\uDD10'), // surrogate baixo isolado
+            charArrayOf('a', '\uD800', 'z'), // alto seguido de char comum
+            charArrayOf('\uDD10', '\uD83D') // ordem invertida (baixo antes de alto)
+        )
+
+        val dek = CryptoManager.generateDek()
+        try {
+            for (badChars in invalidCharArrays) {
+                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                    CryptoManager.encodeCharsToUtf8Strict(badChars)
+                }
+                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                    CryptoManager.deriveKek(badChars, params)
+                }
+                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                    CryptoManager.wrapDekWithPassword("note-surrogate", dek, badChars, CryptoConfig.MIN_PBKDF2_ITERATIONS)
+                }
+                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                    CryptoManager.encryptNoteWithPassword("note-surrogate", "segredo", badChars, CryptoConfig.MIN_PBKDF2_ITERATIONS)
+                }
+                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                    CryptoManager.decryptNoteWithPassword("note-surrogate", validEnvelope, badChars)
+                }
+            }
+        } finally {
+            CryptoManager.wipe(dek)
+        }
+    }
+
+    @Test
+    fun `legacy jca kdf identifier PBKDF2WithHmacSHA256 is explicitly rejected without silent fallback`() {
+        val validEnvelope = CryptoManager.encryptNoteWithPassword(
+            noteId = "note-legacy-kdf",
+            plaintext = "Conteúdo V1",
+            password = "SenhaV1#2026",
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        val dekEnv = validEnvelope.toProtectedDekEnvelope()
+        val legacyKdfParams = dekEnv.kdfParams.copy(kdfAlgorithm = "PBKDF2WithHmacSHA256")
+
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            CryptoManager.validateKdfParams(legacyKdfParams)
+        }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            CryptoManager.deriveKek("SenhaV1#2026", legacyKdfParams)
+        }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            CryptoManager.unwrapDekWithPassword(
+                "note-legacy-kdf",
+                dekEnv.copy(kdfParams = legacyKdfParams),
+                "SenhaV1#2026"
+            )
+        }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            CryptoManager.decryptNoteWithPassword(
+                "note-legacy-kdf",
+                validEnvelope.copy(kdfId = "PBKDF2WithHmacSHA256"),
+                "SenhaV1#2026"
+            )
+        }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            CryptoManager.rewrapEnvelopePassword(
+                "note-legacy-kdf",
+                validEnvelope.copy(kdfId = "PBKDF2WithHmacSHA256"),
+                "SenhaV1#2026",
+                "SenhaV2#2026",
+                CryptoConfig.MIN_PBKDF2_ITERATIONS
+            )
+        }
+
+        val legacyKdfJson = JsonParser.parseString(CryptoManager.toJson(dekEnv.kdfParams)).asJsonObject.apply {
+            addProperty("kdfAlgorithm", "PBKDF2WithHmacSHA256")
+        }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            CryptoManager.parseKdfParamsJson(legacyKdfJson.toString())
+        }
+
+        val legacyNoteJson = JsonParser.parseString(CryptoManager.toJson(validEnvelope)).asJsonObject.apply {
+            addProperty("kdfId", "PBKDF2WithHmacSHA256")
+        }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            CryptoManager.parseEncryptedNoteEnvelopeJson(legacyNoteJson.toString())
+        }
+    }
+
+    @Test
+    fun `auxiliary json parsers reject invalid syntax, missing, null, wrong-type, invalid values, and unknown keys`() {
+        val envelope = CryptoManager.encryptNoteWithPassword(
+            noteId = "note-aux-parsers",
+            plaintext = "Dados auxiliares",
+            password = "SenhaAux#2026",
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        val kdfJson = CryptoManager.toJson(envelope.toProtectedDekEnvelope().kdfParams)
+        val cipherJson = CryptoManager.toJson(envelope.toContentCiphertext())
+        val dekEnvJson = CryptoManager.toJson(envelope.toProtectedDekEnvelope())
+        val noteJson = CryptoManager.toJson(envelope)
+
+        // 1. parseKdfParamsJson — sintaxe, campos ausentes/nulos/tipos errados, limites, base64, chave desconhecida
+        for (bad in listOf("", "   ", "{", "[]", "null", "$kdfJson extra")) {
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseKdfParamsJson(bad)
+            }
+        }
+        for (field in listOf("kdfAlgorithm", "iterations", "keyLengthBits", "saltBase64")) {
+            val missing = JsonParser.parseString(kdfJson).asJsonObject.apply { remove(field) }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseKdfParamsJson(missing.toString())
+            }
+            val nulled = JsonParser.parseString(kdfJson).asJsonObject.apply { add(field, null) }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseKdfParamsJson(nulled.toString())
+            }
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val wrongType = JsonParser.parseString(kdfJson).asJsonObject.apply { addProperty("iterations", "210000") }
+            CryptoManager.parseKdfParamsJson(wrongType.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val badB64 = JsonParser.parseString(kdfJson).asJsonObject.apply { addProperty("saltBase64", "***") }
+            CryptoManager.parseKdfParamsJson(badB64.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            val badBits = JsonParser.parseString(kdfJson).asJsonObject.apply { addProperty("keyLengthBits", 128) }
+            CryptoManager.parseKdfParamsJson(badBits.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+            val tooHighIter = JsonParser.parseString(kdfJson).asJsonObject.apply {
+                addProperty("iterations", CryptoConfig.MAX_PBKDF2_ITERATIONS + 1)
+            }
+            CryptoManager.parseKdfParamsJson(tooHighIter.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val unknownKey = JsonParser.parseString(kdfJson).asJsonObject.apply { addProperty("extraField", "123") }
+            CryptoManager.parseKdfParamsJson(unknownKey.toString())
+        }
+
+        // 2. parseAesGcmCiphertextJson — sintaxe, campos ausentes/nulos/tipos, tamanhos, allowEmptyCiphertext, chave desconhecida
+        for (bad in listOf("", "   ", "{broken", "[]", "null", "$cipherJson extra")) {
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseAesGcmCiphertextJson(bad)
+            }
+        }
+        for (field in listOf("algorithm", "nonceBase64", "ciphertextBase64", "authTagBase64")) {
+            val missing = JsonParser.parseString(cipherJson).asJsonObject.apply { remove(field) }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseAesGcmCiphertextJson(missing.toString())
+            }
+            val nulled = JsonParser.parseString(cipherJson).asJsonObject.apply { add(field, null) }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseAesGcmCiphertextJson(nulled.toString())
+            }
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val badAlg = JsonParser.parseString(cipherJson).asJsonObject.apply { addProperty("algorithm", "AES/CBC/PKCS5Padding") }
+            CryptoManager.parseAesGcmCiphertextJson(badAlg.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val wrongType = JsonParser.parseString(cipherJson).asJsonObject.apply { addProperty("nonceBase64", 12345) }
+            CryptoManager.parseAesGcmCiphertextJson(wrongType.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val badTagLen = JsonParser.parseString(cipherJson).asJsonObject.apply {
+                addProperty("authTagBase64", Base64.getEncoder().encodeToString(ByteArray(8)))
+            }
+            CryptoManager.parseAesGcmCiphertextJson(badTagLen.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val unknownKey = JsonParser.parseString(cipherJson).asJsonObject.apply { addProperty("aad", "nao-permitido") }
+            CryptoManager.parseAesGcmCiphertextJson(unknownKey.toString())
+        }
+        val emptyCipherObj = JsonParser.parseString(cipherJson).asJsonObject.apply { addProperty("ciphertextBase64", "") }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            CryptoManager.parseAesGcmCiphertextJson(emptyCipherObj.toString(), allowEmptyCiphertext = false)
+        }
+
+        // 3. parseProtectedDekEnvelopeJson — sintaxe, campos ausentes/nulos/tipos, versão, DEK inválida, chave desconhecida (raiz e kdfParams)
+        for (bad in listOf("", "   ", "{broken", "[]", "null", "$dekEnvJson extra")) {
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseProtectedDekEnvelopeJson(bad)
+            }
+        }
+        for (field in listOf(
+            "cryptoVersion", "payloadSchemaVersion", "cipherAlgorithm",
+            "kdfParams", "dekNonceBase64", "wrappedDekBase64", "dekAuthTagBase64"
+        )) {
+            val missing = JsonParser.parseString(dekEnvJson).asJsonObject.apply { remove(field) }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseProtectedDekEnvelopeJson(missing.toString())
+            }
+            val nulled = JsonParser.parseString(dekEnvJson).asJsonObject.apply { add(field, null) }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.parseProtectedDekEnvelopeJson(nulled.toString())
+            }
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val kdfNotObject = JsonParser.parseString(dekEnvJson).asJsonObject.apply { addProperty("kdfParams", "invalido") }
+            CryptoManager.parseProtectedDekEnvelopeJson(kdfNotObject.toString())
+        }
+        assertThrowsCrypto<CryptoException.UnsupportedCryptoVersionException> {
+            val badVersion = JsonParser.parseString(dekEnvJson).asJsonObject.apply { addProperty("cryptoVersion", 2) }
+            CryptoManager.parseProtectedDekEnvelopeJson(badVersion.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val wrongDekSize = JsonParser.parseString(dekEnvJson).asJsonObject.apply {
+                addProperty("wrappedDekBase64", Base64.getEncoder().encodeToString(ByteArray(16)))
+            }
+            CryptoManager.parseProtectedDekEnvelopeJson(wrongDekSize.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val unknownRoot = JsonParser.parseString(dekEnvJson).asJsonObject.apply { addProperty("extra", true) }
+            CryptoManager.parseProtectedDekEnvelopeJson(unknownRoot.toString())
+        }
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val rootWithNestedUnknown = JsonParser.parseString(dekEnvJson).asJsonObject.apply {
+                getAsJsonObject("kdfParams").addProperty("unknownNested", 42)
+            }
+            CryptoManager.parseProtectedDekEnvelopeJson(rootWithNestedUnknown.toString())
+        }
+
+        // 4. parseEncryptedNoteEnvelopeJson também rejeita chave desconhecida (política uniforme V1)
+        assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+            val unknownNoteKey = JsonParser.parseString(noteJson).asJsonObject.apply { addProperty("extraMeta", "x") }
+            CryptoManager.parseEncryptedNoteEnvelopeJson(unknownNoteKey.toString())
+        }
+    }
+
+    @Test
+    fun `pre-kdf validation rejects invalid inputs deterministically with zero pbkdf2 executions`() {
+        val validDek = CryptoManager.generateDek()
+        val validNoteEnv = CryptoManager.encryptNoteWithPassword(
+            noteId = "note-det-pre-kdf",
+            plaintext = "Conteúdo protegido",
+            password = "SenhaValida#2026",
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        val highCostNoteEnv = validNoteEnv.copy(iterations = CryptoConfig.MAX_PBKDF2_ITERATIONS)
+        val highCostDekEnv = highCostNoteEnv.toProtectedDekEnvelope()
+
+        var kdfExecutions = 0
+        CryptoManager.onPbkdf2ExecutionStartedForTest = { kdfExecutions++ }
+        try {
+            // wrapDekWithPassword
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.wrapDekWithPassword("   ", validDek, "SenhaValida#2026", CryptoConfig.MAX_PBKDF2_ITERATIONS)
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.wrapDekWithPassword("note-1", validDek, "", CryptoConfig.MAX_PBKDF2_ITERATIONS)
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.wrapDekWithPassword("note-1", validDek, charArrayOf('\uD800'), CryptoConfig.MAX_PBKDF2_ITERATIONS)
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.wrapDekWithPassword("note-1", ByteArray(16), "SenhaValida#2026", CryptoConfig.MAX_PBKDF2_ITERATIONS)
+            }
+            assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+                CryptoManager.wrapDekWithPassword("note-1", validDek, "SenhaValida#2026", CryptoConfig.MIN_PBKDF2_ITERATIONS - 1)
+            }
+
+            // unwrapDekWithPassword
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword("", highCostDekEnv, "SenhaValida#2026")
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword("note-det-pre-kdf", highCostDekEnv, "")
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword("note-det-pre-kdf", highCostDekEnv, charArrayOf('\uDD00'))
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword(
+                    "note-det-pre-kdf",
+                    highCostDekEnv.copy(wrappedDekBase64 = ""),
+                    "SenhaValida#2026"
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.unwrapDekWithPassword(
+                    "note-det-pre-kdf",
+                    highCostDekEnv.copy(kdfParams = highCostDekEnv.kdfParams.copy(saltBase64 = "!!bad!!")),
+                    "SenhaValida#2026"
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+                CryptoManager.unwrapDekWithPassword(
+                    "note-det-pre-kdf",
+                    highCostDekEnv.copy(kdfParams = highCostDekEnv.kdfParams.copy(kdfAlgorithm = "PBKDF2WithHmacSHA256")),
+                    "SenhaValida#2026"
+                )
+            }
+
+            // decryptNoteWithPassword
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.decryptNoteWithPassword(" ", highCostNoteEnv, "SenhaValida#2026")
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.decryptNoteWithPassword(
+                    "note-det-pre-kdf",
+                    highCostNoteEnv.copy(authTagBase64 = "!!bad!!"),
+                    "SenhaValida#2026"
+                )
+            }
+            assertThrowsCrypto<CryptoException.UnsupportedCryptoVersionException> {
+                CryptoManager.decryptNoteWithPassword(
+                    "note-det-pre-kdf",
+                    highCostNoteEnv.copy(cryptoVersion = 9),
+                    "SenhaValida#2026"
+                )
+            }
+
+            // rewrapEnvelopePassword
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.rewrapEnvelopePassword("note-det-pre-kdf", highCostNoteEnv, "SenhaValida#2026", "")
+            }
+            assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+                CryptoManager.rewrapEnvelopePassword(
+                    "note-det-pre-kdf",
+                    highCostNoteEnv,
+                    "SenhaValida#2026",
+                    "NovaSenha#2026",
+                    CryptoConfig.MAX_PBKDF2_ITERATIONS + 1
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.rewrapEnvelopePassword(
+                    "note-det-pre-kdf",
+                    highCostNoteEnv.copy(nonceBase64 = ""),
+                    "SenhaValida#2026",
+                    "NovaSenha#2026",
+                    CryptoConfig.MIN_PBKDF2_ITERATIONS
+                )
+            }
+
+            assertEquals(
+                "PBKDF2 não deveria ter sido executado em nenhuma falha pré-KDF",
+                0,
+                kdfExecutions
+            )
+
+            // Execução válida comprova que o gancho de observação dispara exatamente uma vez
+            val decrypted = CryptoManager.decryptNoteWithPassword("note-det-pre-kdf", validNoteEnv, "SenhaValida#2026")
+            assertEquals("Conteúdo protegido", decrypted)
+            assertEquals(1, kdfExecutions)
+        } finally {
+            CryptoManager.onPbkdf2ExecutionStartedForTest = null
+            CryptoManager.wipe(validDek)
+        }
+    }
+
+    @Test
+    fun `encryptAesGcm preserves caller-owned key, plaintext, and aad buffers`() {
+        val key = CryptoManager.generateDek()
+        val plaintext = "Texto de posse do chamador".toByteArray(Charsets.UTF_8)
+        val aad = "aad-chamador".toByteArray(Charsets.UTF_8)
+        val keySnapshot = key.copyOf()
+        val plaintextSnapshot = plaintext.copyOf()
+        val aadSnapshot = aad.copyOf()
+        try {
+            val cipher = CryptoManager.encryptAesGcm(key, plaintext, aad)
+            assertArrayEquals(keySnapshot, key)
+            assertArrayEquals(plaintextSnapshot, plaintext)
+            assertArrayEquals(aadSnapshot, aad)
+
+            val decrypted = CryptoManager.decryptAesGcm(key, cipher, aad)
+            try {
+                assertArrayEquals(plaintextSnapshot, decrypted)
+                assertArrayEquals(keySnapshot, key)
+                assertArrayEquals(aadSnapshot, aad)
+            } finally {
+                CryptoManager.wipe(decrypted)
+            }
+        } finally {
+            CryptoManager.wipe(key, plaintext, aad, keySnapshot, plaintextSnapshot, aadSnapshot)
+        }
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        require(hex.length % 2 == 0)
+        return ByteArray(hex.length / 2) { index ->
+            hex.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
     }
 
     private fun flipFirstBitBase64(b64: String): String {

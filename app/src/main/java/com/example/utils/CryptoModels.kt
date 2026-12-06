@@ -10,7 +10,8 @@ object CryptoConfig {
 
     const val CIPHER_ALGORITHM_AES_GCM: String = "AES/GCM/NoPadding"
     const val AES_ALGORITHM: String = "AES"
-    const val KDF_ALGORITHM_PBKDF2_HMAC_SHA256: String = "PBKDF2WithHmacSHA256"
+    const val PRF_ALGORITHM_HMAC_SHA256: String = "HmacSHA256"
+    const val KDF_ID_PBKDF2_HMAC_SHA256_UTF8: String = "PBKDF2-HMAC-SHA256-UTF8"
 
     const val AES_KEY_SIZE_BITS: Int = 256
     const val AES_KEY_SIZE_BYTES: Int = 32
@@ -50,10 +51,10 @@ data class AadContext(
 )
 
 /**
- * Parâmetros explicitamente versionados para derivação da KEK via PBKDF2-HMAC-SHA256.
+ * Parâmetros explicitamente versionados para derivação da KEK via PBKDF2-HMAC-SHA256 com UTF-8 explícito.
  */
 data class KdfParams(
-    val kdfAlgorithm: String = CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256,
+    val kdfAlgorithm: String = CryptoConfig.KDF_ID_PBKDF2_HMAC_SHA256_UTF8,
     val iterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS,
     val keyLengthBits: Int = CryptoConfig.AES_KEY_SIZE_BITS,
     val saltBase64: String
@@ -88,15 +89,16 @@ data class ProtectedDekEnvelope(
  * Projetada para serialização futura sem dependência de constantes globais implícitas.
  *
  * Política V1: o formato V1 (`cryptoVersion = 1`, `payloadSchemaVersion = 1`) fixa o uso exclusivo
- * de chaves AES de 256 bits (`CryptoConfig.AES_KEY_SIZE_BITS`) tanto para KEK quanto para DEK;
- * por compatibilidade do formato V1, não há campo `keyLengthBits` separado nesta estrutura e
- * qualquer versão diferente é rejeitada antes de reconstruir `ProtectedDekEnvelope`.
+ * de chaves AES de 256 bits (`CryptoConfig.AES_KEY_SIZE_BITS`) tanto para KEK quanto para DEK,
+ * com derivação `PBKDF2-HMAC-SHA256-UTF8`; por compatibilidade do formato V1, não há campo
+ * `keyLengthBits` separado nesta estrutura e qualquer versão ou KDF diferente é rejeitado antes
+ * de reconstruir `ProtectedDekEnvelope`.
  */
 data class EncryptedNoteEnvelope(
     val cryptoVersion: Int = CryptoConfig.CRYPTO_VERSION_V1,
     val payloadSchemaVersion: Int = CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1,
     val algorithm: String = CryptoConfig.CIPHER_ALGORITHM_AES_GCM,
-    val kdfId: String = CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256,
+    val kdfId: String = CryptoConfig.KDF_ID_PBKDF2_HMAC_SHA256_UTF8,
     val iterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS,
     val saltBase64: String,
     val nonceBase64: String,

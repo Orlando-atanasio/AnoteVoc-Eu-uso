@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
+import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.google.gson.stream.MalformedJsonException
@@ -13,40 +14,63 @@ import java.io.DataOutputStream
 import java.io.IOException
 import java.io.StringReader
 import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
-import java.security.spec.InvalidKeySpecException
 import java.util.Base64
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
-import javax.crypto.SecretKey
-import javax.crypto.SecretKeyFactory
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import javax.security.auth.DestroyFailedException
 import javax.security.auth.Destroyable
 
 /**
- * Núcleo criptográfico isolado do AnoteVocê (Etapa 2A / 2A.1).
+ * Núcleo criptográfico isolado do AnoteVocê (Etapa 2A / 2A.1 / 2A.2).
  *
  * Responsabilidades:
- * - Derivação de KEK com PBKDF2WithHmacSHA256 (nativo a partir da API 26).
- * - Geração segura de DEK aleatória de 256 bits e salts/nonces via SecureRandom.
- * - Cifragem/decifragem autenticada AES/GCM/NoPadding com AAD determinístico.
+ * - Derivação de KEK conforme RFC 8018 (PBKDF2-HMAC-SHA256) sobre `Mac("HmacSHA256")`
+ *   com codificação explícita UTF-8 de `CharArray`, identificada no envelope como
+ *   `PBKDF2-HMAC-SHA256-UTF8`.
+ * - Geração segura de DEK aleatória de 256 bits e salts/nonces via `SecureRandom`.
+ * - Cifragem/decifragem autenticada `AES/GCM/NoPadding` (nonce 12 bytes, tag 128 bits) com AAD determinístico.
  * - Proteção (key wrap), validação estrutural e desproteção da DEK pela KEK derivada da senha.
- * - Desserialização e validação rigorosa de envelopes JSON sem dependência de nulabilidade implícita.
+ * - Desserialização JSON estrita (`Strictness.STRICT`) com rejeição uniforme de campos ausentes,
+ *   nulos, tipos incorretos, conteúdo residual e chaves desconhecidas no esquema V1.
  *
  * Política Unicode de senhas:
- * - Senhas em `String` são convertidas via `toCharArray()` (code units UTF-16) e repassadas diretamente
- *   ao `PBEKeySpec` (codificação UTF-8 no provedor `PBKDF2WithHmacSHA256`), sem normalização Unicode
- *   automática (NFC/NFD). Sequências visualmente idênticas com representações distintas (ex.: NFC vs NFD)
- *   derivam chaves distintas; qualquer normalização eventual deve ser decidida explicitamente na captura.
+ * - `CharArray` é convertido diretamente para bytes UTF-8 de forma explícita e determinística,
+ *   sem depender da codificação interna do provedor JCA em `PBEKeySpec` e sem criar cópias
+ *   intermediárias da senha em `String`.
+ * - Nenhuma normalização Unicode automática (NFC, NFD, NFKC, NFKD) é aplicada: sequências
+ *   visualmente equivalentes com representações distintas (ex.: NFC vs NFD) derivam KEKs distintas.
+ * - Sequências UTF-16 inválidas (surrogate alto/baixo isolado) são rejeitadas com
+ *   [CryptoException.InvalidCryptoInputException] em vez de substituição silenciosa.
+ *
+ * Contrato de propriedade e limpeza de arrays:
+ * - **Apenas leitura (chamador mantém propriedade e deve limpar):** `createKdfParams(saltBytes)`,
+ *   `deriveKek(password: CharArray)`, `encryptAesGcm(key, plaintext, aad)`, `decryptAesGcm(key, payload, aad)`,
+ *   `encryptTextWithDek(dek)`, `decryptTextWithDek(dek)`, `wrapDekWithPassword(dek, password: CharArray)`,
+ *   `unwrapDekWithPassword(password: CharArray)` e `rewrapEnvelopePassword(currentPassword: CharArray, newPassword: CharArray)`.
+ * - **Limpeza interna de buffers temporários:** `deriveKek` limpa os bytes UTF-8 da senha e o `salt` decodificado;
+ *   `encryptAesGcm`/`decryptAesGcm` limpam `nonce`, `output`, `ciphertext`, `tag` e `combined`;
+ *   `encryptTextWithDek`/`decryptTextWithDek` limpam `plainBytes` e `aad`; `wrapDekWithPassword`/`unwrapDekWithPassword`
+ *   limpam `kek` e `aad` em `finally`; `encryptNoteWithPassword`/`decryptNoteWithPassword`/`rewrapEnvelopePassword`
+ *   geram ou recuperam a `dek` internamente e a limpam sempre em `finally`.
+ * - **Transferência de posse ao chamador (chamador deve limpar com [wipe]):** arrays retornados por
+ *   `generateSalt`, `generateNonce`, `generateDek`, `deriveKek`, `decryptAesGcm` e `unwrapDekWithPassword`.
+ * - **Sobrecargas `String`:** convertem para `CharArray` interno e o limpam em `finally`.
  *
  * Limitação de memória na JVM:
- * - Arrays sensíveis (`ByteArray`/`CharArray`) são zerados em blocos `finally` e chaves `Destroyable`
- *   passam por destruição best-effort. Contudo, a JVM não garante remoção imediata de objetos `String`
- *   imutáveis nem de eventuais cópias internas mantidas por provedores JCA até a coleta pelo GC.
+ * - Arrays mutáveis e chaves `Destroyable` são limpos em blocos `finally` (best-effort), porém a JVM
+ *   não garante eliminação imediata de objetos `String` imutáveis nem de eventuais cópias internas
+ *   retidas por provedores JCA/nativos até a coleta pelo GC.
+ *
+ * Política JSON V1 para chaves desconhecidas:
+ * - Os parsers `parse*Json` aplicam validação estrita de esquema V1 e **rejeitam chaves desconhecidas**
+ *   em qualquer objeto do envelope (incluindo `kdfParams`), evitando aceitação silenciosa de metadados
+ *   não autenticados ou versões divergentes.
  *
  * Não possui acesso a banco de dados, sistema de arquivos, logs ou UI.
  */
@@ -55,9 +79,28 @@ object CryptoManager {
     private val aadDomainHeader = "ANOTEVOCE-AAD-V1".toByteArray(Charsets.UTF_8)
     private val strictGson = GsonBuilder().disableHtmlEscaping().create()
 
+    private val kdfParamsAllowedKeys = setOf("kdfAlgorithm", "iterations", "keyLengthBits", "saltBase64")
+    private val aesGcmCiphertextAllowedKeys = setOf("algorithm", "nonceBase64", "ciphertextBase64", "authTagBase64")
+    private val protectedDekEnvelopeAllowedKeys = setOf(
+        "cryptoVersion", "payloadSchemaVersion", "cipherAlgorithm",
+        "kdfParams", "dekNonceBase64", "wrappedDekBase64", "dekAuthTagBase64"
+    )
+    private val encryptedNoteEnvelopeAllowedKeys = setOf(
+        "cryptoVersion", "payloadSchemaVersion", "algorithm", "kdfId", "iterations",
+        "saltBase64", "nonceBase64", "ciphertextBase64", "authTagBase64",
+        "wrappedDekBase64", "dekNonceBase64", "dekAuthTagBase64"
+    )
+
+    /**
+     * Ponto de observação exclusivo para testes unitários no mesmo módulo comprovarem de forma
+     * determinística que validações estruturais falham antes de executar PBKDF2.
+     */
+    @Volatile
+    internal var onPbkdf2ExecutionStartedForTest: (() -> Unit)? = null
+
     /**
      * Verifica compatibilidade mínima de plataforma (API 26+) e disponibilidade
-     * das primitivas JCA exigidas no provedor atual.
+     * das primitivas JCA exigidas no provedor atual (`HmacSHA256` e `AES/GCM/NoPadding`).
      */
     fun verifyPlatformCompatibility() {
         val sdkInt = runCatching { Build.VERSION.SDK_INT }.getOrDefault(0)
@@ -67,7 +110,7 @@ object CryptoManager {
             throw CryptoException.CryptoProviderException("Versão Android abaixo do mínimo suportado (API 26).")
         }
         try {
-            SecretKeyFactory.getInstance(CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256)
+            Mac.getInstance(CryptoConfig.PRF_ALGORITHM_HMAC_SHA256)
             Cipher.getInstance(CryptoConfig.CIPHER_ALGORITHM_AES_GCM)
         } catch (e: NoSuchAlgorithmException) {
             throw CryptoException.CryptoProviderException()
@@ -117,7 +160,7 @@ object CryptoManager {
         val saltCopy = saltBytes.copyOf()
         return try {
             val params = KdfParams(
-                kdfAlgorithm = CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256,
+                kdfAlgorithm = CryptoConfig.KDF_ID_PBKDF2_HMAC_SHA256_UTF8,
                 iterations = iterations,
                 keyLengthBits = CryptoConfig.AES_KEY_SIZE_BITS,
                 saltBase64 = encodeBase64(saltCopy)
@@ -134,7 +177,7 @@ object CryptoManager {
         val kdfAlgorithm = requireNonNullStringField(safeParams.kdfAlgorithm, "kdfAlgorithm")
         val saltBase64 = requireNonNullStringField(safeParams.saltBase64, "saltBase64")
 
-        if (kdfAlgorithm != CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256) {
+        if (kdfAlgorithm != CryptoConfig.KDF_ID_PBKDF2_HMAC_SHA256_UTF8) {
             throw CryptoException.InvalidKdfParametersException("Algoritmo KDF não suportado.")
         }
         validateIterations(safeParams.iterations)
@@ -232,6 +275,11 @@ object CryptoManager {
         validateAesGcmCiphertext(safeEnvelope.toContentCiphertext(), allowEmptyCiphertext = true)
     }
 
+    /**
+     * Deriva uma KEK de 256 bits a partir da senha em `String` utilizando `PBKDF2-HMAC-SHA256-UTF8`.
+     * Converte para `CharArray` interno e o limpa ao finalizar; o chamador assume posse do array retornado
+     * e deve limpá-lo com [wipe].
+     */
     fun deriveKek(password: String, params: KdfParams): ByteArray {
         val chars = password.toCharArray()
         return try {
@@ -241,38 +289,161 @@ object CryptoManager {
         }
     }
 
+    /**
+     * Deriva uma KEK de 256 bits conforme RFC 8018 (`PBKDF2-HMAC-SHA256-UTF8`) com conversão explícita
+     * e estrita de `CharArray` para UTF-8. Apenas lê [password] (o chamador mantém a responsabilidade
+     * de limpá-lo com [wipeChars]); transfere ao chamador a posse do array retornado.
+     */
     fun deriveKek(password: CharArray, params: KdfParams): ByteArray {
         verifyPlatformCompatibility()
         if (password.isEmpty()) {
             throw CryptoException.InvalidCryptoInputException("Senha vazia não é permitida.")
         }
         validateKdfParams(params)
+        val utf8Password = encodeCharsToUtf8Strict(password)
         val salt = decodeBase64Strict(params.saltBase64)
-        var spec: PBEKeySpec? = null
-        var derivedKey: SecretKey? = null
         return try {
-            spec = PBEKeySpec(password, salt, params.iterations, params.keyLengthBits)
-            val factory = SecretKeyFactory.getInstance(params.kdfAlgorithm)
-            derivedKey = factory.generateSecret(spec)
-            val encoded = derivedKey.encoded
-                ?: throw CryptoException.CryptoProviderException()
-            if (encoded.size != CryptoConfig.AES_KEY_SIZE_BYTES) {
-                wipe(encoded)
-                throw CryptoException.CryptoProviderException()
-            }
-            encoded
-        } catch (e: CryptoException) {
-            throw e
-        } catch (e: InvalidKeySpecException) {
-            throw CryptoException.InvalidKdfParametersException()
-        } catch (e: NoSuchAlgorithmException) {
+            onPbkdf2ExecutionStartedForTest?.invoke()
+            derivePbkdf2HmacSha256Raw(
+                passwordBytes = utf8Password,
+                salt = salt,
+                iterations = params.iterations,
+                dkLenBytes = params.keyLengthBits / 8
+            )
+        } finally {
+            wipe(utf8Password, salt)
+        }
+    }
+
+    /**
+     * Implementação explícita de PBKDF2-HMAC-SHA256 conforme RFC 8018 §5.2 sobre `Mac("HmacSHA256")`.
+     * Apenas lê [passwordBytes] e [salt]; limpa buffers internos (`u`, `t`, `intBlock`) e tenta
+     * destruir a chave HMAC ao finalizar. Em caso de exceção, limpa também o buffer de saída.
+     */
+    internal fun derivePbkdf2HmacSha256Raw(
+        passwordBytes: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        dkLenBytes: Int
+    ): ByteArray {
+        if (iterations <= 0 || dkLenBytes <= 0) {
+            throw CryptoException.InvalidKdfParametersException("Parâmetros PBKDF2 inválidos.")
+        }
+        val mac = try {
+            Mac.getInstance(CryptoConfig.PRF_ALGORITHM_HMAC_SHA256)
+        } catch (_: NoSuchAlgorithmException) {
             throw CryptoException.CryptoProviderException()
-        } catch (e: GeneralSecurityException) {
+        }
+        val hLen = mac.macLength
+        if (hLen <= 0) {
+            throw CryptoException.CryptoProviderException()
+        }
+        val macKey = SecretKeySpec(passwordBytes, CryptoConfig.PRF_ALGORITHM_HMAC_SHA256)
+        try {
+            mac.init(macKey)
+        } catch (_: InvalidKeyException) {
+            destroyKeyBestEffort(macKey)
+            throw CryptoException.InvalidKdfParametersException()
+        } catch (_: GeneralSecurityException) {
+            destroyKeyBestEffort(macKey)
+            throw CryptoException.CryptoProviderException()
+        }
+
+        val blockCount = (dkLenBytes + hLen - 1) / hLen
+        val dk = ByteArray(dkLenBytes)
+        val intBlock = ByteArray(4)
+        val u = ByteArray(hLen)
+        val t = ByteArray(hLen)
+        var succeeded = false
+        return try {
+            var offset = 0
+            for (blockIndex in 1..blockCount) {
+                intBlock[0] = (blockIndex ushr 24).toByte()
+                intBlock[1] = (blockIndex ushr 16).toByte()
+                intBlock[2] = (blockIndex ushr 8).toByte()
+                intBlock[3] = blockIndex.toByte()
+
+                mac.update(salt)
+                mac.update(intBlock)
+                mac.doFinal(u, 0)
+                System.arraycopy(u, 0, t, 0, hLen)
+
+                for (iter in 2..iterations) {
+                    mac.update(u, 0, hLen)
+                    mac.doFinal(u, 0)
+                    for (k in 0 until hLen) {
+                        t[k] = (t[k].toInt() xor u[k].toInt()).toByte()
+                    }
+                }
+
+                val toCopy = minOf(hLen, dkLenBytes - offset)
+                System.arraycopy(t, 0, dk, offset, toCopy)
+                offset += toCopy
+            }
+            succeeded = true
+            dk
+        } catch (_: GeneralSecurityException) {
             throw CryptoException.CryptoProviderException()
         } finally {
-            spec?.clearPassword()
-            destroyKeyBestEffort(derivedKey)
-            wipe(salt)
+            if (!succeeded) {
+                wipe(dk)
+            }
+            wipe(intBlock, u, t)
+            destroyKeyBestEffort(macKey)
+        }
+    }
+
+    /**
+     * Codifica um `CharArray` UTF-16 diretamente em UTF-8 sem criar objetos `String` intermediários,
+     * sem aplicar normalização Unicode e rejeitando surrogates UTF-16 isolados.
+     */
+    internal fun encodeCharsToUtf8Strict(chars: CharArray): ByteArray {
+        if (chars.isEmpty()) return ByteArray(0)
+        val buffer = ByteArray(chars.size * 3)
+        var pos = 0
+        var i = 0
+        try {
+            while (i < chars.size) {
+                val c = chars[i]
+                when {
+                    c.code < 0x80 -> {
+                        buffer[pos++] = c.code.toByte()
+                        i++
+                    }
+                    c.code < 0x800 -> {
+                        buffer[pos++] = (0xC0 or (c.code ushr 6)).toByte()
+                        buffer[pos++] = (0x80 or (c.code and 0x3F)).toByte()
+                        i++
+                    }
+                    Character.isHighSurrogate(c) -> {
+                        if (i + 1 >= chars.size || !Character.isLowSurrogate(chars[i + 1])) {
+                            throw CryptoException.InvalidCryptoInputException(
+                                "Sequência UTF-16 inválida na senha (surrogate alto isolado)."
+                            )
+                        }
+                        val codePoint = Character.toCodePoint(c, chars[i + 1])
+                        buffer[pos++] = (0xF0 or (codePoint ushr 18)).toByte()
+                        buffer[pos++] = (0x80 or ((codePoint ushr 12) and 0x3F)).toByte()
+                        buffer[pos++] = (0x80 or ((codePoint ushr 6) and 0x3F)).toByte()
+                        buffer[pos++] = (0x80 or (codePoint and 0x3F)).toByte()
+                        i += 2
+                    }
+                    Character.isLowSurrogate(c) -> {
+                        throw CryptoException.InvalidCryptoInputException(
+                            "Sequência UTF-16 inválida na senha (surrogate baixo isolado)."
+                        )
+                    }
+                    else -> {
+                        buffer[pos++] = (0xE0 or (c.code ushr 12)).toByte()
+                        buffer[pos++] = (0x80 or ((c.code ushr 6) and 0x3F)).toByte()
+                        buffer[pos++] = (0x80 or (c.code and 0x3F)).toByte()
+                        i++
+                    }
+                }
+            }
+            return buffer.copyOf(pos)
+        } finally {
+            wipe(buffer)
         }
     }
 
@@ -312,6 +483,11 @@ object CryptoManager {
         return baos.toByteArray()
     }
 
+    /**
+     * Cifra [plaintext] com AES-256-GCM e AAD. Apenas lê [key], [plaintext] e [aad] (não modifica
+     * nem limpa os arrays pertencentes ao chamador); limpa internamente `nonce`, `output`, `ciphertext`
+     * e `tag` temporários em `finally`.
+     */
     fun encryptAesGcm(
         key: ByteArray,
         plaintext: ByteArray,
@@ -358,6 +534,11 @@ object CryptoManager {
         }
     }
 
+    /**
+     * Decifra [payload] com AES-256-GCM verificando tag de 128 bits e [aad]. Apenas lê [key] e [aad];
+     * limpa internamente `nonce`, `ciphertext`, `tag` e `combined` temporários em `finally`.
+     * Transfere ao chamador a posse do plaintext retornado.
+     */
     fun decryptAesGcm(
         key: ByteArray,
         payload: AesGcmCiphertext,
@@ -462,6 +643,11 @@ object CryptoManager {
         }
     }
 
+    /**
+     * Protege a DEK usando KEK derivada da senha. Apenas lê [dek] e [password] (o chamador mantém
+     * responsabilidade de limpá-los); valida entradas e constrói AAD antes da PBKDF2 e limpa `kek`
+     * e `aad` em `finally`.
+     */
     fun wrapDekWithPassword(
         noteId: String,
         dek: ByteArray,
@@ -477,6 +663,8 @@ object CryptoManager {
         }
         validateAesKey(dek)
         validateIterations(iterations)
+        // Rejeita rapidamente senha com UTF-16 malformado antes de gerar salt ou montar AAD.
+        wipe(encodeCharsToUtf8Strict(password))
 
         val aad = buildAad(
             AadContext(
@@ -485,7 +673,7 @@ object CryptoManager {
                 cryptoVersion = cryptoVersion,
                 payloadSchemaVersion = payloadSchemaVersion,
                 algorithm = CryptoConfig.CIPHER_ALGORITHM_AES_GCM,
-                kdfId = CryptoConfig.KDF_ALGORITHM_PBKDF2_HMAC_SHA256,
+                kdfId = CryptoConfig.KDF_ID_PBKDF2_HMAC_SHA256_UTF8,
                 iterations = iterations
             )
         )
@@ -724,6 +912,7 @@ object CryptoManager {
         allowEmptyCiphertext: Boolean = true
     ): AesGcmCiphertext {
         val obj = parseJsonObjectStrict(json)
+        rejectUnknownKeys(obj, aesGcmCiphertextAllowedKeys, "AesGcmCiphertext")
         val payload = AesGcmCiphertext(
             algorithm = requireJsonString(obj, "algorithm"),
             nonceBase64 = requireJsonString(obj, "nonceBase64"),
@@ -736,6 +925,7 @@ object CryptoManager {
 
     fun parseProtectedDekEnvelopeJson(json: String): ProtectedDekEnvelope {
         val obj = parseJsonObjectStrict(json)
+        rejectUnknownKeys(obj, protectedDekEnvelopeAllowedKeys, "ProtectedDekEnvelope")
         val envelope = ProtectedDekEnvelope(
             cryptoVersion = requireJsonInt(obj, "cryptoVersion"),
             payloadSchemaVersion = requireJsonInt(obj, "payloadSchemaVersion"),
@@ -751,6 +941,7 @@ object CryptoManager {
 
     fun parseEncryptedNoteEnvelopeJson(json: String): EncryptedNoteEnvelope {
         val obj = parseJsonObjectStrict(json)
+        rejectUnknownKeys(obj, encryptedNoteEnvelopeAllowedKeys, "EncryptedNoteEnvelope")
         val envelope = EncryptedNoteEnvelope(
             cryptoVersion = requireJsonInt(obj, "cryptoVersion"),
             payloadSchemaVersion = requireJsonInt(obj, "payloadSchemaVersion"),
@@ -818,12 +1009,25 @@ object CryptoManager {
         }
     }
 
-    private fun parseKdfParamsObject(obj: JsonObject): KdfParams = KdfParams(
-        kdfAlgorithm = requireJsonString(obj, "kdfAlgorithm"),
-        iterations = requireJsonInt(obj, "iterations"),
-        keyLengthBits = requireJsonInt(obj, "keyLengthBits"),
-        saltBase64 = requireJsonString(obj, "saltBase64")
-    )
+    private fun parseKdfParamsObject(obj: JsonObject): KdfParams {
+        rejectUnknownKeys(obj, kdfParamsAllowedKeys, "KdfParams")
+        return KdfParams(
+            kdfAlgorithm = requireJsonString(obj, "kdfAlgorithm"),
+            iterations = requireJsonInt(obj, "iterations"),
+            keyLengthBits = requireJsonInt(obj, "keyLengthBits"),
+            saltBase64 = requireJsonString(obj, "saltBase64")
+        )
+    }
+
+    private fun rejectUnknownKeys(obj: JsonObject, allowedKeys: Set<String>, contextName: String) {
+        for (key in obj.keySet()) {
+            if (key !in allowedKeys) {
+                throw CryptoException.InvalidCryptoInputException(
+                    "Campo não reconhecido no JSON ($contextName): $key."
+                )
+            }
+        }
+    }
 
     private fun parseJsonObjectStrict(json: String): JsonObject {
         val safeJson = requireNonNullStringField(json, "json")
@@ -831,7 +1035,7 @@ object CryptoManager {
             throw CryptoException.InvalidCryptoInputException("JSON criptográfico vazio.")
         }
         val reader = JsonReader(StringReader(safeJson)).apply {
-            isLenient = false
+            strictness = Strictness.STRICT
         }
         val element = try {
             JsonParser.parseReader(reader)
