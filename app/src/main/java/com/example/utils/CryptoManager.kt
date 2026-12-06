@@ -62,10 +62,13 @@ import javax.security.auth.Destroyable
  *   `generateSalt`, `generateNonce`, `generateDek`, `deriveKek`, `decryptAesGcm` e `unwrapDekWithPassword`.
  * - **Sobrecargas `String`:** convertem para `CharArray` interno e o limpam em `finally`.
  *
- * Limitação de memória na JVM:
- * - Arrays mutáveis e chaves `Destroyable` são limpos em blocos `finally` (best-effort), porém a JVM
- *   não garante eliminação imediata de objetos `String` imutáveis nem de eventuais cópias internas
- *   retidas por provedores JCA/nativos até a coleta pelo GC.
+ * Limitação de memória na JVM/ART:
+ * - Apenas arrays mutáveis sob controle direto do aplicativo (`ByteArray` e `CharArray`) são zerados
+ *   deterministicamente em blocos `finally` via [wipe] e [wipeChars].
+ * - A limpeza de [javax.crypto.spec.SecretKeySpec] (cópia interna da chave), estado interno de
+ *   `MacSpi`/`CipherSpi`, buffers internos do provedor criptográfico, objetos `String` imutáveis
+ *   e eventuais cópias geradas pela JVM/ART é **best-effort** e depende da implementação do provedor
+ *   e da coleta pelo GC — a plataforma não oferece garantia de apagamento determinístico dessas estruturas.
  *
  * Política JSON V1 para chaves desconhecidas:
  * - Os parsers `parse*Json` aplicam validação estrita de esquema V1 e **rejeitam chaves desconhecidas**
@@ -90,13 +93,6 @@ object CryptoManager {
         "saltBase64", "nonceBase64", "ciphertextBase64", "authTagBase64",
         "wrappedDekBase64", "dekNonceBase64", "dekAuthTagBase64"
     )
-
-    /**
-     * Ponto de observação exclusivo para testes unitários no mesmo módulo comprovarem de forma
-     * determinística que validações estruturais falham antes de executar PBKDF2.
-     */
-    @Volatile
-    internal var onPbkdf2ExecutionStartedForTest: (() -> Unit)? = null
 
     /**
      * Verifica compatibilidade mínima de plataforma (API 26+) e disponibilidade
@@ -294,7 +290,14 @@ object CryptoManager {
      * e estrita de `CharArray` para UTF-8. Apenas lê [password] (o chamador mantém a responsabilidade
      * de limpá-lo com [wipeChars]); transfere ao chamador a posse do array retornado.
      */
-    fun deriveKek(password: CharArray, params: KdfParams): ByteArray {
+    fun deriveKek(password: CharArray, params: KdfParams): ByteArray =
+        deriveKekInternal(password = password, params = params, onKdfStart = null)
+
+    internal fun deriveKekInternal(
+        password: CharArray,
+        params: KdfParams,
+        onKdfStart: (() -> Unit)? = null
+    ): ByteArray {
         verifyPlatformCompatibility()
         if (password.isEmpty()) {
             throw CryptoException.InvalidCryptoInputException("Senha vazia não é permitida.")
@@ -303,12 +306,12 @@ object CryptoManager {
         val utf8Password = encodeCharsToUtf8Strict(password)
         val salt = decodeBase64Strict(params.saltBase64)
         return try {
-            onPbkdf2ExecutionStartedForTest?.invoke()
             derivePbkdf2HmacSha256Raw(
                 passwordBytes = utf8Password,
                 salt = salt,
                 iterations = params.iterations,
-                dkLenBytes = params.keyLengthBits / 8
+                dkLenBytes = params.keyLengthBits / 8,
+                onKdfStart = onKdfStart
             )
         } finally {
             wipe(utf8Password, salt)
@@ -316,17 +319,48 @@ object CryptoManager {
     }
 
     /**
+     * Calcula o número de blocos PBKDF2 (`ceil(dkLenBytes / hLenBytes)`) em aritmética `Long`,
+     * respeitando o limite normativo da RFC 8018 §5.2 (`dkLen <= (2^32 - 1) * hLen`) e impedindo
+     * overflow silencioso de `Int`.
+     */
+    internal fun calculatePbkdf2BlockCount(dkLenBytes: Long, hLenBytes: Int): Int {
+        if (hLenBytes <= 0) {
+            throw CryptoException.CryptoProviderException()
+        }
+        if (dkLenBytes <= 0L) {
+            throw CryptoException.InvalidKdfParametersException("Comprimento da chave derivada inválido.")
+        }
+        val rfcMaxDkLenBytes = 0xFFFF_FFFFL * hLenBytes.toLong()
+        if (dkLenBytes > rfcMaxDkLenBytes) {
+            throw CryptoException.InvalidKdfParametersException(
+                "Comprimento da chave derivada excede o limite normativo da RFC 8018."
+            )
+        }
+        val blockCountLong = ((dkLenBytes - 1L) / hLenBytes.toLong()) + 1L
+        if (blockCountLong <= 0L || blockCountLong > Int.MAX_VALUE.toLong()) {
+            throw CryptoException.InvalidKdfParametersException(
+                "Número de blocos PBKDF2 excede o limite suportado."
+            )
+        }
+        return blockCountLong.toInt()
+    }
+
+    /**
      * Implementação explícita de PBKDF2-HMAC-SHA256 conforme RFC 8018 §5.2 sobre `Mac("HmacSHA256")`.
-     * Apenas lê [passwordBytes] e [salt]; limpa buffers internos (`u`, `t`, `intBlock`) e tenta
-     * destruir a chave HMAC ao finalizar. Em caso de exceção, limpa também o buffer de saída.
+     * Apenas lê [passwordBytes] e [salt]; limpa buffers internos (`u`, `t`, `intBlock`) e realiza
+     * limpeza best-effort da chave HMAC ao finalizar. Em caso de exceção, limpa também o buffer de saída.
      */
     internal fun derivePbkdf2HmacSha256Raw(
         passwordBytes: ByteArray,
         salt: ByteArray,
         iterations: Int,
-        dkLenBytes: Int
+        dkLenBytes: Int,
+        onKdfStart: (() -> Unit)? = null
     ): ByteArray {
-        if (iterations <= 0 || dkLenBytes <= 0) {
+        if (iterations <= 0 ||
+            dkLenBytes <= 0 ||
+            dkLenBytes > CryptoConfig.MAX_PBKDF2_DERIVED_KEY_BYTES
+        ) {
             throw CryptoException.InvalidKdfParametersException("Parâmetros PBKDF2 inválidos.")
         }
         val mac = try {
@@ -335,9 +369,7 @@ object CryptoManager {
             throw CryptoException.CryptoProviderException()
         }
         val hLen = mac.macLength
-        if (hLen <= 0) {
-            throw CryptoException.CryptoProviderException()
-        }
+        val blockCount = calculatePbkdf2BlockCount(dkLenBytes.toLong(), hLen)
         val macKey = SecretKeySpec(passwordBytes, CryptoConfig.PRF_ALGORITHM_HMAC_SHA256)
         try {
             mac.init(macKey)
@@ -349,13 +381,13 @@ object CryptoManager {
             throw CryptoException.CryptoProviderException()
         }
 
-        val blockCount = (dkLenBytes + hLen - 1) / hLen
         val dk = ByteArray(dkLenBytes)
         val intBlock = ByteArray(4)
         val u = ByteArray(hLen)
         val t = ByteArray(hLen)
         var succeeded = false
         return try {
+            onKdfStart?.invoke()
             var offset = 0
             for (blockIndex in 1..blockCount) {
                 intBlock[0] = (blockIndex ushr 24).toByte()
@@ -655,6 +687,24 @@ object CryptoManager {
         iterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS,
         cryptoVersion: Int = CryptoConfig.CRYPTO_VERSION_V1,
         payloadSchemaVersion: Int = CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1
+    ): ProtectedDekEnvelope = wrapDekWithPasswordInternal(
+        noteId = noteId,
+        dek = dek,
+        password = password,
+        iterations = iterations,
+        cryptoVersion = cryptoVersion,
+        payloadSchemaVersion = payloadSchemaVersion,
+        onKdfStart = null
+    )
+
+    internal fun wrapDekWithPasswordInternal(
+        noteId: String,
+        dek: ByteArray,
+        password: CharArray,
+        iterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS,
+        cryptoVersion: Int = CryptoConfig.CRYPTO_VERSION_V1,
+        payloadSchemaVersion: Int = CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1,
+        onKdfStart: (() -> Unit)? = null
     ): ProtectedDekEnvelope {
         verifyPlatformCompatibility()
         validateCryptoVersions(cryptoVersion, payloadSchemaVersion)
@@ -681,7 +731,7 @@ object CryptoManager {
         var kek: ByteArray? = null
         return try {
             params = createKdfParams(iterations = iterations)
-            kek = deriveKek(password, params)
+            kek = deriveKekInternal(password, params, onKdfStart = onKdfStart)
             val wrapped = encryptAesGcm(kek, dek, aad)
             ProtectedDekEnvelope(
                 cryptoVersion = cryptoVersion,
@@ -714,6 +764,18 @@ object CryptoManager {
         noteId: String,
         envelope: ProtectedDekEnvelope,
         password: CharArray
+    ): ByteArray = unwrapDekWithPasswordInternal(
+        noteId = noteId,
+        envelope = envelope,
+        password = password,
+        onKdfStart = null
+    )
+
+    internal fun unwrapDekWithPasswordInternal(
+        noteId: String,
+        envelope: ProtectedDekEnvelope,
+        password: CharArray,
+        onKdfStart: (() -> Unit)? = null
     ): ByteArray {
         verifyPlatformCompatibility()
         if (password.isEmpty()) {
@@ -734,7 +796,7 @@ object CryptoManager {
         )
         var kek: ByteArray? = null
         return try {
-            kek = deriveKek(password, envelope.kdfParams)
+            kek = deriveKekInternal(password, envelope.kdfParams, onKdfStart = onKdfStart)
             val dekBytes = decryptAesGcm(
                 key = kek,
                 payload = AesGcmCiphertext(
@@ -778,16 +840,31 @@ object CryptoManager {
         plaintext: String,
         password: CharArray,
         iterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS
+    ): EncryptedNoteEnvelope = encryptNoteWithPasswordInternal(
+        noteId = noteId,
+        plaintext = plaintext,
+        password = password,
+        iterations = iterations,
+        onKdfStart = null
+    )
+
+    internal fun encryptNoteWithPasswordInternal(
+        noteId: String,
+        plaintext: String,
+        password: CharArray,
+        iterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS,
+        onKdfStart: (() -> Unit)? = null
     ): EncryptedNoteEnvelope {
         val dek = generateDek()
         return try {
-            val dekEnvelope = wrapDekWithPassword(
+            val dekEnvelope = wrapDekWithPasswordInternal(
                 noteId = noteId,
                 dek = dek,
                 password = password,
                 iterations = iterations,
                 cryptoVersion = CryptoConfig.CRYPTO_VERSION_V1,
-                payloadSchemaVersion = CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1
+                payloadSchemaVersion = CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1,
+                onKdfStart = onKdfStart
             )
             val contentCiphertext = encryptTextWithDek(
                 noteId = noteId,
@@ -819,9 +896,26 @@ object CryptoManager {
         noteId: String,
         envelope: EncryptedNoteEnvelope,
         password: CharArray
+    ): String = decryptNoteWithPasswordInternal(
+        noteId = noteId,
+        envelope = envelope,
+        password = password,
+        onKdfStart = null
+    )
+
+    internal fun decryptNoteWithPasswordInternal(
+        noteId: String,
+        envelope: EncryptedNoteEnvelope,
+        password: CharArray,
+        onKdfStart: (() -> Unit)? = null
     ): String {
         validateEncryptedNoteEnvelope(envelope)
-        val dek = unwrapDekWithPassword(noteId, envelope.toProtectedDekEnvelope(), password)
+        val dek = unwrapDekWithPasswordInternal(
+            noteId = noteId,
+            envelope = envelope.toProtectedDekEnvelope(),
+            password = password,
+            onKdfStart = onKdfStart
+        )
         return try {
             decryptTextWithDek(
                 noteId = noteId,
@@ -860,21 +954,44 @@ object CryptoManager {
         currentPassword: CharArray,
         newPassword: CharArray,
         newIterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS
+    ): EncryptedNoteEnvelope = rewrapEnvelopePasswordInternal(
+        noteId = noteId,
+        envelope = envelope,
+        currentPassword = currentPassword,
+        newPassword = newPassword,
+        newIterations = newIterations,
+        onKdfStart = null
+    )
+
+    internal fun rewrapEnvelopePasswordInternal(
+        noteId: String,
+        envelope: EncryptedNoteEnvelope,
+        currentPassword: CharArray,
+        newPassword: CharArray,
+        newIterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS,
+        onKdfStart: (() -> Unit)? = null
     ): EncryptedNoteEnvelope {
         if (newPassword.isEmpty()) {
             throw CryptoException.InvalidCryptoInputException("Nova senha vazia não é permitida.")
         }
         validateIterations(newIterations)
+        wipe(encodeCharsToUtf8Strict(newPassword))
         validateEncryptedNoteEnvelope(envelope)
-        val dek = unwrapDekWithPassword(noteId, envelope.toProtectedDekEnvelope(), currentPassword)
+        val dek = unwrapDekWithPasswordInternal(
+            noteId = noteId,
+            envelope = envelope.toProtectedDekEnvelope(),
+            password = currentPassword,
+            onKdfStart = onKdfStart
+        )
         return try {
-            val nextDekEnvelope = wrapDekWithPassword(
+            val nextDekEnvelope = wrapDekWithPasswordInternal(
                 noteId = noteId,
                 dek = dek,
                 password = newPassword,
                 iterations = newIterations,
                 cryptoVersion = envelope.cryptoVersion,
-                payloadSchemaVersion = envelope.payloadSchemaVersion
+                payloadSchemaVersion = envelope.payloadSchemaVersion,
+                onKdfStart = onKdfStart
             )
             EncryptedNoteEnvelope.fromParts(nextDekEnvelope, envelope.toContentCiphertext())
         } finally {

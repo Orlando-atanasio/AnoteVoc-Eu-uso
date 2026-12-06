@@ -27,6 +27,9 @@ object CryptoConfig {
     const val MIN_PBKDF2_ITERATIONS: Int = 210_000
     const val DEFAULT_PBKDF2_ITERATIONS: Int = 600_000
     const val MAX_PBKDF2_ITERATIONS: Int = 5_000_000
+
+    // Limite defensivo prático para comprimento de chave derivada na rotina interna PBKDF2-HMAC-SHA256
+    const val MAX_PBKDF2_DERIVED_KEY_BYTES: Int = 1024
 }
 
 /**

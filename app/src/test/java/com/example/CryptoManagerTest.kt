@@ -19,6 +19,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class CryptoManagerTest {
 
@@ -599,14 +603,22 @@ class CryptoManagerTest {
                 kdfParams = validEnvelope.kdfParams.copy(iterations = CryptoConfig.MAX_PBKDF2_ITERATIONS)
             )
             var pbkdf2Executions = 0
-            CryptoManager.onPbkdf2ExecutionStartedForTest = { pbkdf2Executions++ }
+            val passChars = "SenhaValida#1".toCharArray()
             try {
+                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                    CryptoManager.unwrapDekWithPasswordInternal(
+                        noteId = "note-early-val",
+                        envelope = emptyWrappedEnvelope,
+                        password = passChars,
+                        onKdfStart = { pbkdf2Executions++ }
+                    )
+                }
+                assertEquals(0, pbkdf2Executions)
                 assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
                     CryptoManager.unwrapDekWithPassword("note-early-val", emptyWrappedEnvelope, "SenhaValida#1")
                 }
-                assertEquals(0, pbkdf2Executions)
             } finally {
-                CryptoManager.onPbkdf2ExecutionStartedForTest = null
+                CryptoManager.wipeChars(passChars)
             }
 
             // salt vazio ou malformado e campos Base64 malformados no envelope da DEK
@@ -763,24 +775,35 @@ class CryptoManagerTest {
     // =========================================================================
 
     @Test
-    fun `pbkdf2 hmac sha256 matches independent rfc reference vectors and 210k unicode vectors`() {
-        // Vetores independentes RFC 7914 §11 / draft-josefsson-pbkdf2-test-vectors (PBKDF2-HMAC-SHA256)
+    fun `pbkdf2 hmac sha256 matches independent reference vectors and 210k unicode vectors`() {
+        // Especificação normativa do PBKDF2: RFC 8018 §5.2 (RFC 7914 especifica scrypt e não é fonte de vetores PBKDF2).
+        // Fontes independentes dos vetores abaixo:
+        // - draft-josefsson-pbkdf2-test-vectors (vetores com "password"/"salt" e "passwordPASSWORDpassword")
+        // - hashlib.pbkdf2_hmac("sha256", ...) para verificação independente adicional de "passwd"/"salt" e dos vetores Unicode 210k.
+        //
+        // 1) P="passwd" (706173737764), S="salt" (73616c74), c=1, dkLen=32
         assertArrayEquals(
             hexToBytes("55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"),
             CryptoManager.derivePbkdf2HmacSha256Raw("passwd".toByteArray(Charsets.UTF_8), "salt".toByteArray(Charsets.UTF_8), 1, 32)
         )
+        // 2) P="password" (70617373776f7264), S="salt" (73616c74), c=1, dkLen=32
         assertArrayEquals(
             hexToBytes("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"),
             CryptoManager.derivePbkdf2HmacSha256Raw("password".toByteArray(Charsets.UTF_8), "salt".toByteArray(Charsets.UTF_8), 1, 32)
         )
+        // 3) P="password" (70617373776f7264), S="salt" (73616c74), c=2, dkLen=32
         assertArrayEquals(
             hexToBytes("ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"),
             CryptoManager.derivePbkdf2HmacSha256Raw("password".toByteArray(Charsets.UTF_8), "salt".toByteArray(Charsets.UTF_8), 2, 32)
         )
+        // 4) P="password" (70617373776f7264), S="salt" (73616c74), c=4096, dkLen=32
         assertArrayEquals(
             hexToBytes("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"),
             CryptoManager.derivePbkdf2HmacSha256Raw("password".toByteArray(Charsets.UTF_8), "salt".toByteArray(Charsets.UTF_8), 4096, 32)
         )
+        // 5) P="passwordPASSWORDpassword" (70617373776f726450415353574f524470617373776f7264),
+        //    S="saltSALTsaltSALTsaltSALTsaltSALTsalt" (73616c7453414c5473616c7453414c5473616c7453414c5473616c7453414c5473616c74),
+        //    c=4096, dkLen=40 (múltiplos blocos com truncamento)
         assertArrayEquals(
             hexToBytes("348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"),
             CryptoManager.derivePbkdf2HmacSha256Raw(
@@ -791,14 +814,18 @@ class CryptoManagerTest {
             )
         )
 
-        // Vetores completos com 210.000 iterações via API pública deriveKek e senhas Unicode UTF-8
+        // Vetores Unicode UTF-8 completos com c=210.000 e dkLen=32 via API pública deriveKek
+        // S="sal-utf8-16bytes" (73616c2d757466382d31366279746573), verificados com hashlib.pbkdf2_hmac("sha256", ...)
         val utf8SaltParams = CryptoManager.createKdfParams(
             iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS,
             saltBytes = "sal-utf8-16bytes".toByteArray(Charsets.UTF_8)
         )
         val unicodeVectors = listOf(
+            // P="CaféComPão#2026" (436166c3a9436f6d50c3a36f2332303236)
             "CaféComPão#2026" to "f38c62da06e671907282cad28dff14af2e5f442604a88b190d3fbca7b39919b5",
+            // P="Пароль密码كلمة#1" (d09fd0b0d180d0bed0bbd18ce5af86e7a081d983d984d985d8a92331)
             "Пароль密码كلمة#1" to "e58085e948bbc3d9a7955b24fe16c3371ae4e9691627dec96dc8ddfa3d8594f1",
+            // P="Chave🔐🗝️Notas" (4368617665f09f9490f09f979defb88f4e6f746173)
             "Chave🔐🗝️Notas" to "6f41204c7b919a70fc7c2d1615b933eebeb0afafaae7fce3ce70551b08a31954"
         )
         for ((password, expectedHex) in unicodeVectors) {
@@ -1095,106 +1122,125 @@ class CryptoManagerTest {
     @Test
     fun `pre-kdf validation rejects invalid inputs deterministically with zero pbkdf2 executions`() {
         val validDek = CryptoManager.generateDek()
+        val validPassChars = "SenhaValida#2026".toCharArray()
+        val newPassChars = "NovaSenha#2026".toCharArray()
         val validNoteEnv = CryptoManager.encryptNoteWithPassword(
             noteId = "note-det-pre-kdf",
             plaintext = "Conteúdo protegido",
-            password = "SenhaValida#2026",
+            password = validPassChars,
             iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
         )
         val highCostNoteEnv = validNoteEnv.copy(iterations = CryptoConfig.MAX_PBKDF2_ITERATIONS)
         val highCostDekEnv = highCostNoteEnv.toProtectedDekEnvelope()
 
         var kdfExecutions = 0
-        CryptoManager.onPbkdf2ExecutionStartedForTest = { kdfExecutions++ }
+        val observer: () -> Unit = { kdfExecutions++ }
         try {
-            // wrapDekWithPassword
+            // wrapDekWithPasswordInternal
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.wrapDekWithPassword("   ", validDek, "SenhaValida#2026", CryptoConfig.MAX_PBKDF2_ITERATIONS)
+                CryptoManager.wrapDekWithPasswordInternal("   ", validDek, validPassChars, CryptoConfig.MAX_PBKDF2_ITERATIONS, onKdfStart = observer)
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.wrapDekWithPassword("note-1", validDek, "", CryptoConfig.MAX_PBKDF2_ITERATIONS)
+                CryptoManager.wrapDekWithPasswordInternal("note-1", validDek, charArrayOf(), CryptoConfig.MAX_PBKDF2_ITERATIONS, onKdfStart = observer)
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.wrapDekWithPassword("note-1", validDek, charArrayOf('\uD800'), CryptoConfig.MAX_PBKDF2_ITERATIONS)
+                CryptoManager.wrapDekWithPasswordInternal("note-1", validDek, charArrayOf('\uD800'), CryptoConfig.MAX_PBKDF2_ITERATIONS, onKdfStart = observer)
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.wrapDekWithPassword("note-1", ByteArray(16), "SenhaValida#2026", CryptoConfig.MAX_PBKDF2_ITERATIONS)
+                CryptoManager.wrapDekWithPasswordInternal("note-1", ByteArray(16), validPassChars, CryptoConfig.MAX_PBKDF2_ITERATIONS, onKdfStart = observer)
             }
             assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
-                CryptoManager.wrapDekWithPassword("note-1", validDek, "SenhaValida#2026", CryptoConfig.MIN_PBKDF2_ITERATIONS - 1)
+                CryptoManager.wrapDekWithPasswordInternal("note-1", validDek, validPassChars, CryptoConfig.MIN_PBKDF2_ITERATIONS - 1, onKdfStart = observer)
             }
 
-            // unwrapDekWithPassword
+            // unwrapDekWithPasswordInternal
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.unwrapDekWithPassword("", highCostDekEnv, "SenhaValida#2026")
+                CryptoManager.unwrapDekWithPasswordInternal("", highCostDekEnv, validPassChars, onKdfStart = observer)
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.unwrapDekWithPassword("note-det-pre-kdf", highCostDekEnv, "")
+                CryptoManager.unwrapDekWithPasswordInternal("note-det-pre-kdf", highCostDekEnv, charArrayOf(), onKdfStart = observer)
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.unwrapDekWithPassword("note-det-pre-kdf", highCostDekEnv, charArrayOf('\uDD00'))
+                CryptoManager.unwrapDekWithPasswordInternal("note-det-pre-kdf", highCostDekEnv, charArrayOf('\uDD00'), onKdfStart = observer)
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.unwrapDekWithPassword(
+                CryptoManager.unwrapDekWithPasswordInternal(
                     "note-det-pre-kdf",
                     highCostDekEnv.copy(wrappedDekBase64 = ""),
-                    "SenhaValida#2026"
+                    validPassChars,
+                    onKdfStart = observer
                 )
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.unwrapDekWithPassword(
+                CryptoManager.unwrapDekWithPasswordInternal(
                     "note-det-pre-kdf",
                     highCostDekEnv.copy(kdfParams = highCostDekEnv.kdfParams.copy(saltBase64 = "!!bad!!")),
-                    "SenhaValida#2026"
+                    validPassChars,
+                    onKdfStart = observer
                 )
             }
             assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
-                CryptoManager.unwrapDekWithPassword(
+                CryptoManager.unwrapDekWithPasswordInternal(
                     "note-det-pre-kdf",
                     highCostDekEnv.copy(kdfParams = highCostDekEnv.kdfParams.copy(kdfAlgorithm = "PBKDF2WithHmacSHA256")),
-                    "SenhaValida#2026"
+                    validPassChars,
+                    onKdfStart = observer
                 )
             }
 
-            // decryptNoteWithPassword
+            // decryptNoteWithPasswordInternal
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.decryptNoteWithPassword(" ", highCostNoteEnv, "SenhaValida#2026")
+                CryptoManager.decryptNoteWithPasswordInternal(" ", highCostNoteEnv, validPassChars, onKdfStart = observer)
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.decryptNoteWithPassword(
+                CryptoManager.decryptNoteWithPasswordInternal(
                     "note-det-pre-kdf",
                     highCostNoteEnv.copy(authTagBase64 = "!!bad!!"),
-                    "SenhaValida#2026"
+                    validPassChars,
+                    onKdfStart = observer
                 )
             }
             assertThrowsCrypto<CryptoException.UnsupportedCryptoVersionException> {
-                CryptoManager.decryptNoteWithPassword(
+                CryptoManager.decryptNoteWithPasswordInternal(
                     "note-det-pre-kdf",
                     highCostNoteEnv.copy(cryptoVersion = 9),
-                    "SenhaValida#2026"
+                    validPassChars,
+                    onKdfStart = observer
                 )
             }
 
-            // rewrapEnvelopePassword
+            // rewrapEnvelopePasswordInternal (inclui surrogate inválido na nova senha antes do unwrap)
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.rewrapEnvelopePassword("note-det-pre-kdf", highCostNoteEnv, "SenhaValida#2026", "")
+                CryptoManager.rewrapEnvelopePasswordInternal("note-det-pre-kdf", highCostNoteEnv, validPassChars, charArrayOf(), onKdfStart = observer)
             }
-            assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
-                CryptoManager.rewrapEnvelopePassword(
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.rewrapEnvelopePasswordInternal(
                     "note-det-pre-kdf",
                     highCostNoteEnv,
-                    "SenhaValida#2026",
-                    "NovaSenha#2026",
-                    CryptoConfig.MAX_PBKDF2_ITERATIONS + 1
+                    validPassChars,
+                    charArrayOf('\uD83D'),
+                    CryptoConfig.MIN_PBKDF2_ITERATIONS,
+                    onKdfStart = observer
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+                CryptoManager.rewrapEnvelopePasswordInternal(
+                    "note-det-pre-kdf",
+                    highCostNoteEnv,
+                    validPassChars,
+                    newPassChars,
+                    CryptoConfig.MAX_PBKDF2_ITERATIONS + 1,
+                    onKdfStart = observer
                 )
             }
             assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
-                CryptoManager.rewrapEnvelopePassword(
+                CryptoManager.rewrapEnvelopePasswordInternal(
                     "note-det-pre-kdf",
                     highCostNoteEnv.copy(nonceBase64 = ""),
-                    "SenhaValida#2026",
-                    "NovaSenha#2026",
-                    CryptoConfig.MIN_PBKDF2_ITERATIONS
+                    validPassChars,
+                    newPassChars,
+                    CryptoConfig.MIN_PBKDF2_ITERATIONS,
+                    onKdfStart = observer
                 )
             }
 
@@ -1204,12 +1250,30 @@ class CryptoManagerTest {
                 kdfExecutions
             )
 
-            // Execução válida comprova que o gancho de observação dispara exatamente uma vez
-            val decrypted = CryptoManager.decryptNoteWithPassword("note-det-pre-kdf", validNoteEnv, "SenhaValida#2026")
-            assertEquals("Conteúdo protegido", decrypted)
+            // Execução válida comprova disparo exato do observador por chamada sem alterar saída
+            val decryptedObserved = CryptoManager.decryptNoteWithPasswordInternal(
+                "note-det-pre-kdf",
+                validNoteEnv,
+                validPassChars,
+                onKdfStart = observer
+            )
+            val decryptedPublic = CryptoManager.decryptNoteWithPassword("note-det-pre-kdf", validNoteEnv, validPassChars)
+            assertEquals("Conteúdo protegido", decryptedObserved)
+            assertEquals(decryptedPublic, decryptedObserved)
             assertEquals(1, kdfExecutions)
+
+            val rotated = CryptoManager.rewrapEnvelopePasswordInternal(
+                noteId = "note-det-pre-kdf",
+                envelope = validNoteEnv,
+                currentPassword = validPassChars,
+                newPassword = newPassChars,
+                newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS,
+                onKdfStart = observer
+            )
+            assertEquals(3, kdfExecutions) // +1 unwrap +1 wrap
+            assertEquals("Conteúdo protegido", CryptoManager.decryptNoteWithPassword("note-det-pre-kdf", rotated, newPassChars))
         } finally {
-            CryptoManager.onPbkdf2ExecutionStartedForTest = null
+            CryptoManager.wipeChars(validPassChars, newPassChars)
             CryptoManager.wipe(validDek)
         }
     }
@@ -1238,6 +1302,169 @@ class CryptoManagerTest {
             }
         } finally {
             CryptoManager.wipe(key, plaintext, aad, keySnapshot, plaintextSnapshot, aadSnapshot)
+        }
+    }
+
+    // =========================================================================
+    // 7. TESTES DA ETAPA 2A.3 — PROTEÇÃO CONTRA OVERFLOW E ISOLAMENTO CONCORRENTE
+    // =========================================================================
+
+    @Test
+    fun `derivePbkdf2HmacSha256Raw and block count helper enforce bounds and prevent integer overflow`() {
+        // 1. Cálculo de blocos em Long evita overflow de Int e aplica limite RFC 8018 §5.2
+        assertEquals(1, CryptoManager.calculatePbkdf2BlockCount(1L, 32))
+        assertEquals(1, CryptoManager.calculatePbkdf2BlockCount(32L, 32))
+        assertEquals(2, CryptoManager.calculatePbkdf2BlockCount(33L, 32))
+        assertEquals(2, CryptoManager.calculatePbkdf2BlockCount(40L, 32))
+        assertEquals(67_108_863, CryptoManager.calculatePbkdf2BlockCount(Int.MAX_VALUE.toLong() - 31L, 32))
+        assertEquals(67_108_864, CryptoManager.calculatePbkdf2BlockCount(Int.MAX_VALUE.toLong(), 32))
+        assertEquals(Int.MAX_VALUE, CryptoManager.calculatePbkdf2BlockCount(Int.MAX_VALUE.toLong() * 32L, 32))
+
+        for (invalidDkLen in listOf(0L, -1L, Long.MIN_VALUE, Int.MAX_VALUE.toLong() * 32L + 1L, 0xFFFF_FFFFL * 32L + 1L, Long.MAX_VALUE)) {
+            assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+                CryptoManager.calculatePbkdf2BlockCount(invalidDkLen, 32)
+            }
+        }
+        assertThrowsCrypto<CryptoException.CryptoProviderException> {
+            CryptoManager.calculatePbkdf2BlockCount(32L, 0)
+        }
+        assertThrowsCrypto<CryptoException.CryptoProviderException> {
+            CryptoManager.calculatePbkdf2BlockCount(32L, -1)
+        }
+
+        // 2. derivePbkdf2HmacSha256Raw rejeita comprimentos inválidos/extremos antes de iniciar a KDF
+        val pw = "password".toByteArray(Charsets.UTF_8)
+        val salt = "salt".toByteArray(Charsets.UTF_8)
+        var kdfStarts = 0
+        val observer: () -> Unit = { kdfStarts++ }
+
+        for (badIterations in listOf(0, -1, Int.MIN_VALUE)) {
+            assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+                CryptoManager.derivePbkdf2HmacSha256Raw(pw, salt, badIterations, 32, onKdfStart = observer)
+            }
+        }
+        for (badDkLen in listOf(0, -1, Int.MIN_VALUE, CryptoConfig.MAX_PBKDF2_DERIVED_KEY_BYTES + 1, Int.MAX_VALUE - 31, Int.MAX_VALUE)) {
+            assertThrowsCrypto<CryptoException.InvalidKdfParametersException> {
+                CryptoManager.derivePbkdf2HmacSha256Raw(pw, salt, 1, badDkLen, onKdfStart = observer)
+            }
+        }
+        assertEquals(0, kdfStarts)
+
+        // 3. Limites válidos (1 byte, 32 bytes, MAX_PBKDF2_DERIVED_KEY_BYTES) funcionam normalmente
+        val dk1 = CryptoManager.derivePbkdf2HmacSha256Raw(pw, salt, 1, 1, onKdfStart = observer)
+        val dk32 = CryptoManager.derivePbkdf2HmacSha256Raw(pw, salt, 1, 32, onKdfStart = observer)
+        val dkMax = CryptoManager.derivePbkdf2HmacSha256Raw(pw, salt, 1, CryptoConfig.MAX_PBKDF2_DERIVED_KEY_BYTES, onKdfStart = observer)
+        assertEquals(3, kdfStarts)
+        assertEquals(1, dk1.size)
+        assertEquals(dk32[0], dk1[0])
+        assertEquals(32, dk32.size)
+        assertEquals(CryptoConfig.MAX_PBKDF2_DERIVED_KEY_BYTES, dkMax.size)
+    }
+
+    @Test
+    fun `concurrent per-call kdf observers remain isolated without cross-thread interference`() {
+        val validPassword = "SenhaConcorrente#2026"
+        val validEnvelope = CryptoManager.encryptNoteWithPassword(
+            noteId = "note-concurrent",
+            plaintext = "Conteúdo concorrente íntegro",
+            password = validPassword,
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        val invalidWrappedEnvelope = validEnvelope.copy(wrappedDekBase64 = "")
+        val invalidVersionEnvelope = validEnvelope.copy(cryptoVersion = 99)
+
+        val threadCount = 6
+        val pool = Executors.newFixedThreadPool(threadCount)
+        val readyLatch = CountDownLatch(threadCount)
+        val goLatch = CountDownLatch(1)
+
+        try {
+            val futures = (0 until threadCount).map { workerIdx ->
+                pool.submit {
+                    val localCount = AtomicInteger(0)
+                    val localObserver: () -> Unit = { localCount.incrementAndGet() }
+                    val chars = validPassword.toCharArray()
+                    readyLatch.countDown()
+                    assertTrue(goLatch.await(10, TimeUnit.SECONDS))
+                    try {
+                        when (workerIdx) {
+                            0, 1 -> {
+                                val text = CryptoManager.decryptNoteWithPasswordInternal(
+                                    noteId = "note-concurrent",
+                                    envelope = validEnvelope,
+                                    password = chars,
+                                    onKdfStart = localObserver
+                                )
+                                assertEquals("Conteúdo concorrente íntegro", text)
+                                assertEquals(1, localCount.get())
+                            }
+                            2 -> {
+                                val newChars = "NovaConcorrente#2026".toCharArray()
+                                try {
+                                    val rotated = CryptoManager.rewrapEnvelopePasswordInternal(
+                                        noteId = "note-concurrent",
+                                        envelope = validEnvelope,
+                                        currentPassword = chars,
+                                        newPassword = newChars,
+                                        newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS,
+                                        onKdfStart = localObserver
+                                    )
+                                    assertEquals(2, localCount.get())
+                                    assertEquals(
+                                        "Conteúdo concorrente íntegro",
+                                        CryptoManager.decryptNoteWithPassword("note-concurrent", rotated, newChars)
+                                    )
+                                } finally {
+                                    CryptoManager.wipeChars(newChars)
+                                }
+                            }
+                            3 -> {
+                                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                                    CryptoManager.decryptNoteWithPasswordInternal(
+                                        noteId = "note-concurrent",
+                                        envelope = invalidWrappedEnvelope,
+                                        password = chars,
+                                        onKdfStart = localObserver
+                                    )
+                                }
+                                assertEquals(0, localCount.get())
+                            }
+                            4 -> {
+                                assertThrowsCrypto<CryptoException.UnsupportedCryptoVersionException> {
+                                    CryptoManager.decryptNoteWithPasswordInternal(
+                                        noteId = "note-concurrent",
+                                        envelope = invalidVersionEnvelope,
+                                        password = chars,
+                                        onKdfStart = localObserver
+                                    )
+                                }
+                                assertEquals(0, localCount.get())
+                            }
+                            else -> {
+                                assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                                    CryptoManager.decryptNoteWithPasswordInternal(
+                                        noteId = "note-concurrent",
+                                        envelope = validEnvelope,
+                                        password = charArrayOf('\uD800'),
+                                        onKdfStart = localObserver
+                                    )
+                                }
+                                assertEquals(0, localCount.get())
+                            }
+                        }
+                    } finally {
+                        CryptoManager.wipeChars(chars)
+                    }
+                }
+            }
+
+            assertTrue(readyLatch.await(10, TimeUnit.SECONDS))
+            goLatch.countDown()
+            for (future in futures) {
+                future.get(30, TimeUnit.SECONDS)
+            }
+        } finally {
+            pool.shutdownNow()
         }
     }
 
