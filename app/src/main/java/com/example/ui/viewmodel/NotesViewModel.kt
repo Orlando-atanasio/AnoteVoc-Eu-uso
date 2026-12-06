@@ -17,11 +17,14 @@ import com.example.data.model.ShareDraft
 import com.example.data.model.TableData
 import com.example.data.model.UserProfile
 import com.example.data.repository.NotesRepository
+import androidx.annotation.VisibleForTesting
 import com.example.utils.BackupActionResult
 import com.example.utils.BackupManager
 import com.example.utils.BackupParseResult
 import com.example.utils.BackupShareResult
 import com.example.utils.LockUtils
+import com.example.utils.NoteSessionVault
+import com.example.utils.NoteUnlockOutcome
 import com.example.utils.ParsedBackup
 import com.example.utils.SmartSearch
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +127,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _unlockError = MutableStateFlow(false)
     val unlockError: StateFlow<Boolean> = _unlockError.asStateFlow()
+
+    private val _unlockErrorMessage = MutableStateFlow<String?>(null)
+    val unlockErrorMessage: StateFlow<String?> = _unlockErrorMessage.asStateFlow()
 
     private val _shareQueue = MutableStateFlow<List<ShareDraft>>(emptyList())
     val shareQueue: StateFlow<List<ShareDraft>> = _shareQueue.asStateFlow()
@@ -254,6 +260,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         registerUserActivity()
         if (note.isLockedClosed) {
             _unlockError.value = false
+            _unlockErrorMessage.value = null
             _pendingLockedNote.value = note
         } else {
             seedHistoryFor(note)
@@ -266,26 +273,30 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissUnlockPrompt() {
         _pendingLockedNote.value = null
         _unlockError.value = false
+        _unlockErrorMessage.value = null
     }
 
     fun submitUnlockPendingNote(password: String) {
         val target = _pendingLockedNote.value ?: return
+        _unlockError.value = false
+        _unlockErrorMessage.value = null
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.Default) {
-                LockUtils.verifyPassword(password, target.lockSalt, target.lockHash)
-            }
-            if (ok) {
-                repository.unlockNoteTemp(target.id)
-                val unlocked = target.copy(isUnlockedTemp = true)
-                seedHistoryFor(unlocked)
-                _activeFallbackNote.value = unlocked
-                _currentNoteId.value = target.id
-                _viewMode.value = ViewMode.NOTE_EDITOR
-                _pendingLockedNote.value = null
-                _unlockError.value = false
-                resetAutoLockTimer()
-            } else {
-                _unlockError.value = true
+            when (val outcome = repository.unlockAndMigrateNote(target.id, password)) {
+                is NoteUnlockOutcome.Success -> {
+                    val unlocked = outcome.unlockedNote
+                    seedHistoryFor(unlocked)
+                    _activeFallbackNote.value = unlocked
+                    _currentNoteId.value = target.id
+                    _viewMode.value = ViewMode.NOTE_EDITOR
+                    _pendingLockedNote.value = null
+                    _unlockError.value = false
+                    _unlockErrorMessage.value = null
+                    resetAutoLockTimer()
+                }
+                is NoteUnlockOutcome.Failure -> {
+                    _unlockErrorMessage.value = outcome.error.userMessage
+                    _unlockError.value = true
+                }
             }
         }
     }
@@ -706,24 +717,39 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun verifyAndRemoveNoteLock(note: Note, password: String): Boolean {
         registerUserActivity()
-        val ok = withContext(Dispatchers.Default) {
-            LockUtils.verifyPassword(password, note.lockSalt, note.lockHash)
-        }
+        val ok = repository.verifyAndRemoveNoteLock(note.id, password)
         if (ok) {
-            repository.setNoteLock(note.id, false)
-            findActiveNote(note.id)?.let {
-                updateFallbackIfMatching(
-                    it.copy(
-                        isLocked = false,
-                        isUnlockedTemp = false,
-                        lockSalt = null,
-                        lockHash = null,
-                        passwordHint = null
+            val refreshed = repository.getNoteById(note.id)
+            if (refreshed != null) {
+                updateFallbackIfMatching(refreshed)
+            } else {
+                findActiveNote(note.id)?.let {
+                    updateFallbackIfMatching(
+                        it.copy(
+                            isLocked = false,
+                            isUnlockedTemp = false,
+                            lockSalt = null,
+                            lockHash = null,
+                            passwordHint = null,
+                            cryptoVersion = 0
+                        )
                     )
-                )
+                }
             }
         }
         return ok
+    }
+
+    fun lockNote(noteId: String) {
+        repository.lockNote(noteId)
+        val active = currentNote.value
+        if (active != null && active.id == noteId && active.isLocked) {
+            _activeFallbackNote.value = null
+            _currentNoteId.value = null
+            if (_viewMode.value == ViewMode.NOTE_EDITOR) {
+                _viewMode.value = ViewMode.NOTES_LIST
+            }
+        }
     }
 
     fun lockAllNotes() {
@@ -737,6 +763,25 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    override fun onCleared() {
+        autoLockJob?.cancel()
+        bodyHistory.clear()
+        historyNoteId = null
+        _activeFallbackNote.value = null
+        _pendingLockedNote.value = null
+        _currentNoteId.value = null
+        repository.closeSessionVault()
+        super.onCleared()
+    }
+
+    @VisibleForTesting
+    internal fun clearForTest() {
+        onCleared()
+    }
+
+    @VisibleForTesting
+    internal fun getSessionVaultForTest(): NoteSessionVault = repository.getSessionVaultForTest()
 
     fun saveUserProfile(profile: UserProfile) {
         registerUserActivity()

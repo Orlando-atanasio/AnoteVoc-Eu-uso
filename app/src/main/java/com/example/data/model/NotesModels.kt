@@ -123,7 +123,8 @@ data class Note(
     val bodySpans: List<BodySpan>? = null,
     val pageBackground: String? = null,
     val pageColor: String? = null,
-    val tables: List<TableData>? = null
+    val tables: List<TableData>? = null,
+    val cryptoVersion: Int = 0
 ) {
     val isLockedClosed: Boolean
         get() = isLocked && !isUnlockedTemp

@@ -133,6 +133,7 @@ fun AnoteVoceRoot(
     val isGalleryView by viewModel.isGalleryView.collectAsStateWithLifecycle()
     val pendingLockedNote by viewModel.pendingLockedNote.collectAsStateWithLifecycle()
     val unlockError by viewModel.unlockError.collectAsStateWithLifecycle()
+    val unlockErrorMessage by viewModel.unlockErrorMessage.collectAsStateWithLifecycle()
     val shareQueue by viewModel.shareQueue.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
@@ -343,6 +344,7 @@ fun AnoteVoceRoot(
                 noteTitle = locked.title.ifBlank { "Nota" },
                 hint = locked.passwordHint,
                 hasError = unlockError,
+                errorMessage = unlockErrorMessage,
                 onDismiss = { viewModel.dismissUnlockPrompt() },
                 onUnlock = { pass -> viewModel.submitUnlockPendingNote(pass) }
             )

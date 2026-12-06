@@ -437,7 +437,8 @@ fun PasscodePromptDialog(
     hint: String?,
     hasError: Boolean,
     onDismiss: () -> Unit,
-    onUnlock: (String) -> Unit
+    onUnlock: (String) -> Unit,
+    errorMessage: String? = null
 ) {
     var password by remember(noteTitle) { mutableStateOf("") }
     var localError by remember(noteTitle) { mutableStateOf(false) }
@@ -544,9 +545,10 @@ fun PasscodePromptDialog(
                     if (localError) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Senha incorreta.",
+                            text = errorMessage?.takeIf { it.isNotBlank() } ?: "Senha incorreta.",
                             fontSize = 12.sp,
-                            color = AnoteColors.RedDelete
+                            color = AnoteColors.RedDelete,
+                            textAlign = TextAlign.Center
                         )
                     }
                     Spacer(modifier = Modifier.height(16.dp))
