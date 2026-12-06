@@ -20,6 +20,7 @@ import com.example.data.repository.NotesRepository
 import com.example.utils.BackupActionResult
 import com.example.utils.BackupManager
 import com.example.utils.BackupParseResult
+import com.example.utils.BackupShareResult
 import com.example.utils.LockUtils
 import com.example.utils.ParsedBackup
 import com.example.utils.SmartSearch
@@ -61,7 +62,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         application,
         AppDatabase::class.java,
         "anote_voce.db"
-    ).build()
+    )
+        .addMigrations(AppDatabase.MIGRATION_1_2)
+        .build()
 
     private val prefs = NotesPreferences(application)
     private val repository = NotesRepository(application, db, prefs)
@@ -930,16 +933,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun createShareBackupIntent(name: String, onReady: (Intent?) -> Unit) {
         registerUserActivity()
         viewModelScope.launch {
-            val intent = withContext(Dispatchers.IO) {
-                BackupManager.prepareShareBackupIntent(
+            when (val result = withContext(Dispatchers.IO) {
+                BackupManager.prepareShareBackup(
                     getApplication(),
                     folders.value,
                     notes.value,
                     userProfile.value,
                     name
                 )
+            }) {
+                is BackupShareResult.Ready -> onReady(result.intent)
+                is BackupShareResult.Blocked -> showToast(result.message)
+                is BackupShareResult.Error -> onReady(null)
             }
-            onReady(intent)
         }
     }
 

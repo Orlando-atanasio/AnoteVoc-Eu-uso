@@ -39,9 +39,28 @@ sealed class BackupParseResult {
 
 data class BackupActionResult(val ok: Boolean, val message: String)
 
+sealed class BackupBuildResult {
+    data class Success(val json: String) : BackupBuildResult()
+    data class Blocked(val message: String) : BackupBuildResult()
+}
+
+sealed class BackupShareResult {
+    data class Ready(val intent: Intent) : BackupShareResult()
+    data class Blocked(val message: String) : BackupShareResult()
+    data class Error(val message: String) : BackupShareResult()
+}
+
+class LockedNotesBackupBlockedException(
+    message: String = BackupManager.LOCKED_NOTES_BACKUP_BLOCKED_MESSAGE
+) : IllegalStateException(message)
+
 object BackupManager {
     const val DEFAULT_BACKUP_FOLDER = "AnoteVocê"
+    const val LOCKED_NOTES_BACKUP_BLOCKED_MESSAGE =
+        "Não foi possível criar o backup porque existem notas protegidas. A exportação segura dessas notas estará disponível em uma atualização futura."
     private val gson = GsonBuilder().create()
+
+    fun hasLockedNotes(notes: List<Note>): Boolean = notes.any { it.isLocked }
 
     fun suggestBackupName(): String {
         val now = LocalDateTime.now()
@@ -68,12 +87,15 @@ object BackupManager {
         return cleaned.ifBlank { DEFAULT_BACKUP_FOLDER }
     }
 
-    fun buildBackupJson(
+    fun tryBuildBackupJson(
         context: Context,
         folders: List<Folder>,
         notes: List<Note>,
         profile: UserProfile
-    ): String {
+    ): BackupBuildResult {
+        if (hasLockedNotes(notes)) {
+            return BackupBuildResult.Blocked(LOCKED_NOTES_BACKUP_BLOCKED_MESSAGE)
+        }
         val exportNotes = notes.map { n ->
             n.copy(
                 isUnlockedTemp = false,
@@ -91,7 +113,19 @@ object BackupManager {
             "notes" to exportNotes,
             "profile" to exportProfile
         )
-        return gson.toJson(payload)
+        return BackupBuildResult.Success(gson.toJson(payload))
+    }
+
+    fun buildBackupJson(
+        context: Context,
+        folders: List<Folder>,
+        notes: List<Note>,
+        profile: UserProfile
+    ): String {
+        return when (val result = tryBuildBackupJson(context, folders, notes, profile)) {
+            is BackupBuildResult.Success -> result.json
+            is BackupBuildResult.Blocked -> throw LockedNotesBackupBlockedException(result.message)
+        }
     }
 
     fun saveBackupToDevice(
@@ -102,9 +136,12 @@ object BackupManager {
         name: String?,
         folderName: String?
     ): BackupActionResult {
+        val data = when (val built = tryBuildBackupJson(context, folders, notes, profile)) {
+            is BackupBuildResult.Success -> built.json
+            is BackupBuildResult.Blocked -> return BackupActionResult(false, built.message)
+        }
         val fileName = sanitizeBackupName(name ?: "")
         val folder = sanitizeBackupFolder(folderName ?: DEFAULT_BACKUP_FOLDER)
-        val data = buildBackupJson(context, folders, notes, profile)
 
         // Android 10+ (Scoped Storage via MediaStore.Files in Documents/<folder>/)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -158,16 +195,19 @@ object BackupManager {
         }
     }
 
-    fun prepareShareBackupIntent(
+    fun prepareShareBackup(
         context: Context,
         folders: List<Folder>,
         notes: List<Note>,
         profile: UserProfile,
         name: String?
-    ): Intent? {
+    ): BackupShareResult {
+        val data = when (val built = tryBuildBackupJson(context, folders, notes, profile)) {
+            is BackupBuildResult.Success -> built.json
+            is BackupBuildResult.Blocked -> return BackupShareResult.Blocked(built.message)
+        }
         return try {
             val fileName = sanitizeBackupName(name ?: "")
-            val data = buildBackupJson(context, folders, notes, profile)
             val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
             val file = File(dir, fileName)
             file.writeText(data, Charsets.UTF_8)
@@ -183,9 +223,22 @@ object BackupManager {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            Intent.createChooser(sendIntent, "Enviar backup para…")
+            BackupShareResult.Ready(Intent.createChooser(sendIntent, "Enviar backup para…"))
         } catch (_: Exception) {
-            null
+            BackupShareResult.Error("Não foi possível compartilhar o backup.")
+        }
+    }
+
+    fun prepareShareBackupIntent(
+        context: Context,
+        folders: List<Folder>,
+        notes: List<Note>,
+        profile: UserProfile,
+        name: String?
+    ): Intent? {
+        return when (val result = prepareShareBackup(context, folders, notes, profile, name)) {
+            is BackupShareResult.Ready -> result.intent
+            is BackupShareResult.Blocked, is BackupShareResult.Error -> null
         }
     }
 

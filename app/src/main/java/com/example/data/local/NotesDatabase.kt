@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -8,6 +9,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "folders")
@@ -44,7 +47,13 @@ data class NoteEntity(
     val formatJson: String? = null,
     val bodySpansJson: String? = null,
     val pageBackground: String? = null,
-    val pageColor: String? = null
+    val pageColor: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val cryptoVersion: Int = 0,
+    @ColumnInfo(defaultValue = "NULL")
+    val encryptedEnvelopeJson: String? = null,
+    @ColumnInfo(defaultValue = "NULL")
+    val encryptedScanPath: String? = null
 )
 
 @Dao
@@ -88,10 +97,20 @@ interface NoteDao {
 
 @Database(
     entities = [FolderEntity::class, NoteEntity::class],
-    version = 1,
-    exportSchema = false
+    version = 2,
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun folderDao(): FolderDao
     abstract fun noteDao(): NoteDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN cryptoVersion INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE notes ADD COLUMN encryptedEnvelopeJson TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE notes ADD COLUMN encryptedScanPath TEXT DEFAULT NULL")
+            }
+        }
+    }
 }
