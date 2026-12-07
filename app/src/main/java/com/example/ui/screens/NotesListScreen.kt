@@ -1036,7 +1036,7 @@ private fun TrashNoteRow(
         ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = note.title.ifBlank { "Sem título" },
+                text = note.displayListTitle(),
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = AnoteColors.TextPrimary,
@@ -1052,7 +1052,7 @@ private fun TrashNoteRow(
         IconButton(onClick = onRestore) {
             Icon(
                 imageVector = Icons.Filled.Restore,
-                contentDescription = "Restaurar ${note.title.ifBlank { "nota" }}",
+                contentDescription = "Restaurar ${note.displayListTitle()}",
                 tint = AnoteColors.AmberDark
             )
         }
@@ -1242,7 +1242,7 @@ private fun SwipeableNoteRow(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = note.title.ifBlank { "Sem título" },
+                        text = note.displayListTitle(),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AnoteColors.TextPrimary,
@@ -1424,7 +1424,7 @@ private fun GalleryNoteCard(
                         Spacer(modifier = Modifier.width(3.dp))
                     }
                     Text(
-                        text = note.title.ifBlank { "Sem título" },
+                        text = note.displayListTitle(),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AnoteColors.TextPrimary,

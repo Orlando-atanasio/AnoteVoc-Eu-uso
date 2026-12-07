@@ -143,6 +143,7 @@ import com.example.ui.components.TableEditorCard
 import com.example.ui.components.TextColorSheet
 import com.example.ui.theme.AnoteColors
 import com.example.utils.ImageUtils
+import com.example.utils.NoteLockRemovalOutcome
 import com.example.utils.RichTextSpans
 import com.example.utils.ShareUtils
 import kotlinx.coroutines.launch
@@ -231,10 +232,12 @@ fun NoteEditorScreen(
     onRedo: () -> Unit,
     onShowToast: (String) -> Unit,
     onUpdateBodyWithTables: ((String, List<BodySpan>?, String, Int?, List<TableData>?) -> Unit)? = null,
-    onUpdateTables: ((List<TableData>, String) -> Unit)? = null
+    onUpdateTables: ((List<TableData>, String) -> Unit)? = null,
+    onVerifyAndRemoveLockWithOutcome: (suspend (String) -> NoteLockRemovalOutcome)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isV1ReadOnly = note.isV1ReadOnly
 
     var showActionMenu by remember { mutableStateOf(false) }
     var showColorSheet by remember { mutableStateOf(false) }
@@ -247,9 +250,21 @@ fun NoteEditorScreen(
     var showSetPassword by remember { mutableStateOf(false) }
     var showUnlockToRemove by remember { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf(false) }
+    var unlockErrorMessage by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showMoveModal by remember { mutableStateOf(false) }
     var isToolbarExpanded by remember { mutableStateOf(true) }
+
+    LaunchedEffect(isV1ReadOnly) {
+        if (isV1ReadOnly) {
+            activeBrush = null
+            showColorSheet = false
+            showHighlighterTray = false
+            showTextColorTray = false
+            showScanner = false
+            showSetPassword = false
+        }
+    }
 
     // Session-only font size (resets to 17 per note)
     var fontSizeSp by remember(note.id) { mutableIntStateOf(17) }
@@ -921,29 +936,31 @@ fun NoteEditorScreen(
                         )
                     }
 
+                    val effectiveCanUndo = canUndo && !isV1ReadOnly
+                    val effectiveCanRedo = canRedo && !isV1ReadOnly
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = onUndo,
-                            enabled = canUndo,
+                            enabled = effectiveCanUndo,
                             modifier = Modifier.size(38.dp).testTag("editor_undo_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Undo,
                                 contentDescription = "Desfazer",
-                                tint = AnoteColors.AmberDark.copy(alpha = if (canUndo) 1f else 0.3f),
+                                tint = AnoteColors.AmberDark.copy(alpha = if (effectiveCanUndo) 1f else 0.3f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
 
                         IconButton(
                             onClick = onRedo,
-                            enabled = canRedo,
+                            enabled = effectiveCanRedo,
                             modifier = Modifier.size(38.dp).testTag("editor_redo_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Redo,
                                 contentDescription = "Refazer",
-                                tint = AnoteColors.AmberDark.copy(alpha = if (canRedo) 1f else 0.3f),
+                                tint = AnoteColors.AmberDark.copy(alpha = if (effectiveCanRedo) 1f else 0.3f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1009,15 +1026,24 @@ fun NoteEditorScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clickable {
+                                            .clickable(enabled = !isV1ReadOnly) {
                                                 showActionMenu = false
                                                 openScannerWithPermission()
                                             }
                                             .padding(vertical = 4.dp)
                                     ) {
-                                        Icon(Icons.Filled.DocumentScanner, contentDescription = null, tint = AnoteColors.TextPrimary)
+                                        Icon(
+                                            Icons.Filled.DocumentScanner,
+                                            contentDescription = null,
+                                            tint = if (isV1ReadOnly) AnoteColors.TextTertiary else AnoteColors.TextPrimary
+                                        )
                                         Spacer(modifier = Modifier.height(4.dp))
-                                        Text("Escanear", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            "Escanear",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isV1ReadOnly) AnoteColors.TextTertiary else AnoteColors.TextPrimary
+                                        )
                                     }
                                     VerticalDivider(modifier = Modifier.height(42.dp), color = AnoteColors.Divider)
                                     Column(
@@ -1047,8 +1073,9 @@ fun NoteEditorScreen(
                                                 showActionMenu = false
                                                 if (note.isLocked) {
                                                     unlockError = false
+                                                    unlockErrorMessage = null
                                                     showUnlockToRemove = true
-                                                } else {
+                                                } else if (!isV1ReadOnly) {
                                                     showSetPassword = true
                                                 }
                                             }
@@ -1083,6 +1110,7 @@ fun NoteEditorScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Linhas", fontSize = 16.sp) },
+                                    enabled = !isV1ReadOnly,
                                     trailingIcon = { Icon(Icons.Filled.GridOn, contentDescription = null, tint = AnoteColors.TextSecondary) },
                                     onClick = {
                                         showActionMenu = false
@@ -1175,6 +1203,33 @@ fun NoteEditorScreen(
                         IconButton(onClick = { isSearchOpen = false }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Filled.Close, contentDescription = "Fechar busca", tint = AnoteColors.TextSecondary, modifier = Modifier.size(18.dp))
                         }
+                    }
+                    HorizontalDivider(color = AnoteColors.Divider)
+                }
+
+                if (isV1ReadOnly) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(AnoteColors.BgGrouped)
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("editor_v1_readonly_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = AnoteColors.AmberDark,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Modo somente leitura — conteúdo protegido nesta versão para evitar perda de alterações.",
+                            fontSize = 12.sp,
+                            color = AnoteColors.TextSecondary,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                     HorizontalDivider(color = AnoteColors.Divider)
                 }
@@ -1433,6 +1488,7 @@ fun NoteEditorScreen(
                             label = "B",
                             contentDesc = "Negrito",
                             active = typingStyle.bold,
+                            enabled = !isV1ReadOnly,
                             style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp),
                             onClick = { handleInlineStyleToggle("bold") },
                             modifier = Modifier
@@ -1443,6 +1499,7 @@ fun NoteEditorScreen(
                             label = "I",
                             contentDesc = "Itálico",
                             active = typingStyle.italic,
+                            enabled = !isV1ReadOnly,
                             style = TextStyle(
                                 fontStyle = FontStyle.Italic,
                                 fontFamily = FontFamily.Serif,
@@ -1457,6 +1514,7 @@ fun NoteEditorScreen(
                             label = "U",
                             contentDesc = "Sublinhado",
                             active = typingStyle.underline,
+                            enabled = !isV1ReadOnly,
                             style = TextStyle(
                                 textDecoration = TextDecoration.Underline,
                                 fontWeight = FontWeight.Medium,
@@ -1471,6 +1529,7 @@ fun NoteEditorScreen(
                             label = "S",
                             contentDesc = "Tachado",
                             active = typingStyle.strikethrough,
+                            enabled = !isV1ReadOnly,
                             style = TextStyle(
                                 textDecoration = TextDecoration.LineThrough,
                                 fontWeight = FontWeight.Medium,
@@ -1503,7 +1562,7 @@ fun NoteEditorScreen(
                                         Modifier.border(1.5.dp, activeTextColor ?: AnoteColors.AmberDark, RoundedCornerShape(8.dp))
                                     } else Modifier
                                 )
-                                .clickable {
+                                .clickable(enabled = !isV1ReadOnly) {
                                     if (isTextBrushActive && !showTextColorTray) {
                                         activeBrush = null
                                     } else {
@@ -1521,7 +1580,8 @@ fun NoteEditorScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Edit,
                                     contentDescription = "Cor da letra",
-                                    tint = activeTextColor ?: if (showTextColorTray) AnoteColors.AmberDark else AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                    tint = (activeTextColor ?: if (showTextColorTray) AnoteColors.AmberDark else AnoteColors.TextPrimary.copy(alpha = 0.85f))
+                                        .copy(alpha = if (isV1ReadOnly) 0.35f else 1f),
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Box(
@@ -1529,7 +1589,10 @@ fun NoteEditorScreen(
                                         .width(16.dp)
                                         .height(3.dp)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(activeTextColor ?: AnoteColors.TextPrimary.copy(alpha = 0.75f))
+                                        .background(
+                                            (activeTextColor ?: AnoteColors.TextPrimary.copy(alpha = 0.75f))
+                                                .copy(alpha = if (isV1ReadOnly) 0.35f else 1f)
+                                        )
                                 )
                             }
                         }
@@ -1558,7 +1621,7 @@ fun NoteEditorScreen(
                                         Modifier.border(1.5.dp, activeHighlightInk ?: AnoteColors.AmberDark, RoundedCornerShape(8.dp))
                                     } else Modifier
                                 )
-                                .clickable {
+                                .clickable(enabled = !isV1ReadOnly) {
                                     if (isBgBrushActive && !showHighlighterTray) {
                                         activeBrush = null
                                     } else {
@@ -1576,7 +1639,7 @@ fun NoteEditorScreen(
                                     activeHighlightInk != null -> activeHighlightInk
                                     showHighlighterTray -> AnoteColors.AmberDark
                                     else -> AnoteColors.TextPrimary.copy(alpha = 0.85f)
-                                },
+                                }.copy(alpha = if (isV1ReadOnly) 0.35f else 1f),
                                 modifier = Modifier.size(21.dp)
                             )
                         }
@@ -1590,7 +1653,7 @@ fun NoteEditorScreen(
                                     if (hasTable) AnoteColors.AmberDark.copy(alpha = 0.14f)
                                     else Color.Transparent
                                 )
-                                .clickable {
+                                .clickable(enabled = !isV1ReadOnly) {
                                     activeBrush = null
                                     showTextColorTray = false
                                     showHighlighterTray = false
@@ -1610,7 +1673,8 @@ fun NoteEditorScreen(
                             Icon(
                                 imageVector = Icons.Filled.GridOn,
                                 contentDescription = "Inserir tabela",
-                                tint = if (hasTable) AnoteColors.AmberDark else AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                tint = (if (hasTable) AnoteColors.AmberDark else AnoteColors.TextPrimary.copy(alpha = 0.85f))
+                                    .copy(alpha = if (isV1ReadOnly) 0.35f else 1f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1620,14 +1684,14 @@ fun NoteEditorScreen(
                                 .weight(1f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { triggerInsertOrFocusChecklist() }
+                                .clickable(enabled = !isV1ReadOnly) { triggerInsertOrFocusChecklist() }
                                 .testTag("toolbar_checklist_button"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.CheckBox,
                                 contentDescription = "Checklist",
-                                tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                tint = AnoteColors.TextPrimary.copy(alpha = if (isV1ReadOnly) 0.35f else 0.85f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1668,7 +1732,7 @@ fun NoteEditorScreen(
                                 .weight(1f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable {
+                                .clickable(enabled = !isV1ReadOnly) {
                                     activeBrush = null
                                     showTextColorTray = false
                                     showHighlighterTray = false
@@ -1680,7 +1744,7 @@ fun NoteEditorScreen(
                             Icon(
                                 imageVector = Icons.Filled.Palette,
                                 contentDescription = "Papéis da nota",
-                                tint = AnoteColors.TextPrimary.copy(alpha = 0.85f),
+                                tint = AnoteColors.TextPrimary.copy(alpha = if (isV1ReadOnly) 0.35f else 0.85f),
                                 modifier = Modifier.size(21.dp)
                             )
                         }
@@ -1739,14 +1803,26 @@ fun NoteEditorScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        IconButton(onClick = { triggerInsertOrFocusChecklist() }) {
-                            Icon(Icons.Filled.CheckBox, contentDescription = "Inserir checklist", tint = AnoteColors.AmberDark)
+                        IconButton(onClick = { triggerInsertOrFocusChecklist() }, enabled = !isV1ReadOnly) {
+                            Icon(
+                                Icons.Filled.CheckBox,
+                                contentDescription = "Inserir checklist",
+                                tint = AnoteColors.AmberDark.copy(alpha = if (isV1ReadOnly) 0.35f else 1f)
+                            )
                         }
-                        IconButton(onClick = { openScannerWithPermission() }) {
-                            Icon(Icons.Filled.CameraAlt, contentDescription = "Abrir câmera", tint = AnoteColors.AmberDark)
+                        IconButton(onClick = { openScannerWithPermission() }, enabled = !isV1ReadOnly) {
+                            Icon(
+                                Icons.Filled.CameraAlt,
+                                contentDescription = "Abrir câmera",
+                                tint = AnoteColors.AmberDark.copy(alpha = if (isV1ReadOnly) 0.35f else 1f)
+                            )
                         }
-                        IconButton(onClick = { showColorSheet = true }) {
-                            Icon(Icons.Filled.Palette, contentDescription = "Papéis da nota", tint = AnoteColors.AmberDark)
+                        IconButton(onClick = { showColorSheet = true }, enabled = !isV1ReadOnly) {
+                            Icon(
+                                Icons.Filled.Palette,
+                                contentDescription = "Papéis da nota",
+                                tint = AnoteColors.AmberDark.copy(alpha = if (isV1ReadOnly) 0.35f else 1f)
+                            )
                         }
                         IconButton(onClick = onNewNote) {
                             Icon(Icons.Filled.EditNote, contentDescription = "Criar nova nota", tint = AnoteColors.AmberDark, modifier = Modifier.size(28.dp))
@@ -1793,7 +1869,12 @@ fun NoteEditorScreen(
                 }
                 BasicTextField(
                     value = note.title,
-                    onValueChange = onUpdateTitle,
+                    onValueChange = { incoming ->
+                        if (!isV1ReadOnly) {
+                            onUpdateTitle(incoming)
+                        }
+                    },
+                    readOnly = isV1ReadOnly,
                     textStyle = TextStyle(
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
@@ -1918,6 +1999,9 @@ fun NoteEditorScreen(
                                 }
                                 return@BasicTextField
                             }
+                            if (isV1ReadOnly) {
+                                return@BasicTextField
+                            }
 
                             val listResult = applyListEnterContinuation(oldText, newText, incoming.selection.start)
                             if (listResult != null) {
@@ -1927,6 +2011,7 @@ fun NoteEditorScreen(
                                 commitSlotEdit(desc, newText, incoming.selection, "typing")
                             }
                         },
+                        readOnly = isV1ReadOnly,
                         textStyle = TextStyle(
                             fontSize = fontSizeSp.sp,
                             lineHeight = bodyLineHeight,
@@ -1951,7 +2036,7 @@ fun NoteEditorScreen(
                             .testTag(desc.testTagName)
                     )
                     val brush = activeBrush
-                    if (brush != null && localText.isNotEmpty()) {
+                    if (brush != null && localText.isNotEmpty() && !isV1ReadOnly) {
                         BrushPaintOverlay(
                             noteId = note.id,
                             brush = brush,
@@ -2030,7 +2115,7 @@ fun NoteEditorScreen(
                                         color = if (item.checked) Color.Transparent else AnoteColors.TextTertiary,
                                         shape = RoundedCornerShape(5.dp)
                                     )
-                                    .clickable {
+                                    .clickable(enabled = !isV1ReadOnly) {
                                         val toggled = checklist.map {
                                             if (it.id == item.id) it.copy(checked = !it.checked) else it
                                         }
@@ -2058,6 +2143,7 @@ fun NoteEditorScreen(
                                 BasicTextField(
                                     value = item.text,
                                     onValueChange = { next ->
+                                        if (isV1ReadOnly) return@BasicTextField
                                         val hadNewline = next.contains('\n')
                                         val clean = next.replace("\n", "")
                                         if (clean != item.text) {
@@ -2070,10 +2156,11 @@ fun NoteEditorScreen(
                                             advanceOrAppendChecklistItem(index, clean)
                                         }
                                     },
+                                    readOnly = isV1ReadOnly,
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                     keyboardActions = KeyboardActions(onNext = {
-                                        if (item.text.isNotBlank()) {
+                                        if (!isV1ReadOnly && item.text.isNotBlank()) {
                                             advanceOrAppendChecklistItem(index, item.text)
                                         }
                                     }),
@@ -2090,17 +2177,19 @@ fun NoteEditorScreen(
                                 )
                             }
 
-                            Text(
-                                text = "×",
-                                fontSize = 20.sp,
-                                color = AnoteColors.TextTertiary,
-                                modifier = Modifier
-                                    .clickable {
-                                        val remaining = checklist.filter { it.id != item.id }
-                                        onUpdateChecklist(remaining.takeIf { it.isNotEmpty() }, null)
-                                    }
-                                    .padding(horizontal = 6.dp)
-                            )
+                            if (!isV1ReadOnly) {
+                                Text(
+                                    text = "×",
+                                    fontSize = 20.sp,
+                                    color = AnoteColors.TextTertiary,
+                                    modifier = Modifier
+                                        .clickable {
+                                            val remaining = checklist.filter { it.id != item.id }
+                                            onUpdateChecklist(remaining.takeIf { it.isNotEmpty() }, null)
+                                        }
+                                        .padding(horizontal = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2122,7 +2211,9 @@ fun NoteEditorScreen(
                             TableEditorCard(
                                 table = block.table,
                                 tableIndex = block.tableIndex,
+                                enabled = !isV1ReadOnly,
                                 onChange = { updatedTbl, kind ->
+                                    if (isV1ReadOnly) return@TableEditorCard
                                     val nextTables = resolvedTables.mapIndexed { idx, existing ->
                                         if (idx == block.tableIndex) {
                                             updatedTbl.copy(
@@ -2137,6 +2228,7 @@ fun NoteEditorScreen(
                                     commitTablesChange(nextTables, kind)
                                 },
                                 onRemove = {
+                                    if (isV1ReadOnly) return@TableEditorCard
                                     val remaining = resolvedTables.filterIndexed { idx, _ -> idx != block.tableIndex }
                                     commitTablesChange(remaining, "discrete")
                                 }
@@ -2207,17 +2299,19 @@ fun NoteEditorScreen(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .clickable { onAttachScan(null) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("×", color = Color.White, fontSize = 14.sp, lineHeight = 14.sp)
+                    if (!isV1ReadOnly) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .clickable { onAttachScan(null) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("×", color = Color.White, fontSize = 14.sp, lineHeight = 14.sp)
+                        }
                     }
                 }
             }
@@ -2311,21 +2405,40 @@ fun NoteEditorScreen(
     // Unlock Prompt to REMOVE lock
     if (showUnlockToRemove) {
         PasscodePromptDialog(
-            noteTitle = note.title.ifBlank { "Nota" },
-            hint = note.passwordHint,
+            noteTitle = if (note.isV1ProtectedClosed) note.title else note.title.ifBlank { "Nota" },
+            hint = if (note.isV1ProtectedClosed) null else note.passwordHint,
             hasError = unlockError,
+            errorMessage = unlockErrorMessage,
+            isProtectedMetadataHidden = note.isV1ProtectedClosed,
             onDismiss = {
                 showUnlockToRemove = false
                 unlockError = false
+                unlockErrorMessage = null
             },
             onUnlock = { password ->
                 scope.launch {
-                    val ok = onVerifyAndRemoveLock(password)
-                    if (ok) {
-                        showUnlockToRemove = false
-                        unlockError = false
+                    if (onVerifyAndRemoveLockWithOutcome != null) {
+                        when (val outcome = onVerifyAndRemoveLockWithOutcome.invoke(password)) {
+                            is NoteLockRemovalOutcome.Success -> {
+                                showUnlockToRemove = false
+                                unlockError = false
+                                unlockErrorMessage = null
+                            }
+                            is NoteLockRemovalOutcome.Failure -> {
+                                unlockErrorMessage = outcome.error.userMessage
+                                unlockError = true
+                            }
+                        }
                     } else {
-                        unlockError = true
+                        val ok = onVerifyAndRemoveLock(password)
+                        if (ok) {
+                            showUnlockToRemove = false
+                            unlockError = false
+                            unlockErrorMessage = null
+                        } else {
+                            unlockErrorMessage = "Senha incorreta."
+                            unlockError = true
+                        }
                     }
                 }
             }
@@ -2537,21 +2650,23 @@ private fun ToolbarStyleToggleButton(
     active: Boolean,
     style: TextStyle,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     Box(
         modifier = modifier
             .height(38.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (active) AnoteColors.AmberDark else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = contentDesc },
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = style.copy(
-                color = if (active) Color.White else AnoteColors.TextPrimary.copy(alpha = 0.85f)
+                color = (if (active) Color.White else AnoteColors.TextPrimary.copy(alpha = 0.85f))
+                    .copy(alpha = if (enabled) 1f else 0.35f)
             )
         )
     }

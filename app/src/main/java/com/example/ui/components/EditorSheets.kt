@@ -66,7 +66,8 @@ fun TableEditorCard(
     table: TableData,
     tableIndex: Int = 0,
     onChange: (TableData, String) -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    enabled: Boolean = true
 ) {
     val suffix = if (tableIndex == 0) "" else "_$tableIndex"
     Surface(
@@ -130,9 +131,11 @@ fun TableEditorCard(
                                         BasicTextField(
                                             value = header,
                                             onValueChange = { next ->
+                                                if (!enabled) return@BasicTextField
                                                 val nextHeaders = table.headers.toMutableList().apply { set(colIndex, next) }
                                                 onChange(table.copy(headers = nextHeaders), "table_typing")
                                             },
+                                            readOnly = !enabled,
                                             textStyle = TextStyle(
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
@@ -167,6 +170,7 @@ fun TableEditorCard(
                                             BasicTextField(
                                                 value = cell,
                                                 onValueChange = { next ->
+                                                    if (!enabled) return@BasicTextField
                                                     val normalizedRow = List(colCount) { idx -> row.getOrElse(idx) { "" } }
                                                     val nextRows = table.rows.mapIndexed { rIdx, r ->
                                                         if (rIdx == rowIndex) normalizedRow.mapIndexed { cIdx, c -> if (cIdx == colIndex) next else c }
@@ -174,6 +178,7 @@ fun TableEditorCard(
                                                     }
                                                     onChange(table.copy(rows = nextRows), "table_typing")
                                                 },
+                                                readOnly = !enabled,
                                                 textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),
                                                 cursorBrush = SolidColor(AnoteColors.AmberDark),
                                                 modifier = Modifier.fillMaxWidth()
@@ -246,53 +251,55 @@ fun TableEditorCard(
             }
 
             // Table controls
-            HorizontalDivider(color = AnoteColors.Divider)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AnoteColors.BgToolbar)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clickable {
-                                val newRow = List(table.headers.size) { "" }
-                                onChange(table.copy(rows = table.rows + listOf(newRow)), "discrete")
-                            }
-                            .testTag("table_add_row$suffix")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, tint = AnoteColors.TextSecondary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("Linha", fontSize = 13.sp, color = AnoteColors.TextSecondary)
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clickable {
-                                val nextHeaders = table.headers + ""
-                                val nextRows = table.rows.map { it + "" }
-                                onChange(table.copy(headers = nextHeaders, rows = nextRows), "discrete")
-                            }
-                            .testTag("table_add_col$suffix")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, tint = AnoteColors.TextSecondary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("Coluna", fontSize = 13.sp, color = AnoteColors.TextSecondary)
-                    }
-                }
+            if (enabled) {
+                HorizontalDivider(color = AnoteColors.Divider)
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clickable(onClick = onRemove)
-                        .testTag("table_remove$suffix")
+                        .fillMaxWidth()
+                        .background(AnoteColors.BgToolbar)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = AnoteColors.RedDelete, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Excluir tabela", fontSize = 13.sp, color = AnoteColors.RedDelete)
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable {
+                                    val newRow = List(table.headers.size) { "" }
+                                    onChange(table.copy(rows = table.rows + listOf(newRow)), "discrete")
+                                }
+                                .testTag("table_add_row$suffix")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, tint = AnoteColors.TextSecondary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Linha", fontSize = 13.sp, color = AnoteColors.TextSecondary)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable {
+                                    val nextHeaders = table.headers + ""
+                                    val nextRows = table.rows.map { it + "" }
+                                    onChange(table.copy(headers = nextHeaders, rows = nextRows), "discrete")
+                                }
+                                .testTag("table_add_col$suffix")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, tint = AnoteColors.TextSecondary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Coluna", fontSize = 13.sp, color = AnoteColors.TextSecondary)
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clickable(onClick = onRemove)
+                            .testTag("table_remove$suffix")
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = AnoteColors.RedDelete, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Excluir tabela", fontSize = 13.sp, color = AnoteColors.RedDelete)
+                    }
                 }
             }
         }

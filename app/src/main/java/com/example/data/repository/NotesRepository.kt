@@ -16,11 +16,16 @@ import com.example.utils.LockUtils
 import com.example.utils.NoteProtectionCoordinator
 import com.example.utils.NoteProtectionError
 import com.example.utils.NoteProtectionFailureException
+import com.example.utils.NoteLockRemovalOutcome
+import com.example.utils.NoteLockUpdateOutcome
 import com.example.utils.NoteSessionVault
 import com.example.utils.NoteSessionVaultClosedException
 import com.example.utils.NoteUnlockOutcome
 import com.example.utils.ProtectedNotePayloadV1
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -63,7 +68,9 @@ class NotesRepository @VisibleForTesting internal constructor(
 
     private val sessionLock = Any()
     private val lockAllEpoch = AtomicLong(0L)
+    private val nextSessionGeneration = AtomicLong(0L)
     private val noteLockVersions = ConcurrentHashMap<String, AtomicLong>()
+    private val noteSessionGenerations = ConcurrentHashMap<String, Long>()
     private val noteOperationMutexes = ConcurrentHashMap<String, Mutex>()
 
     @Volatile
@@ -77,6 +84,12 @@ class NotesRepository @VisibleForTesting internal constructor(
 
     @VisibleForTesting
     internal var onAfterMigrationCommitBeforeSessionRegisterForTest: ((noteId: String) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onBatchCandidatesCollectedForTest: ((operation: String, noteIds: List<String>) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onInsideVerifyAndRemoveBeforeWriteForTest: ((noteId: String) -> Unit)? = null
 
     companion object {
         const val TRASH_RETENTION_DAYS = 30L
@@ -120,6 +133,22 @@ class NotesRepository @VisibleForTesting internal constructor(
 
     private fun noteLockVersion(noteId: String): AtomicLong =
         noteLockVersions.computeIfAbsent(noteId) { AtomicLong(0L) }
+
+    private suspend fun <T> withSortedNoteMutexes(
+        noteIds: Collection<String>,
+        block: suspend () -> T
+    ): T {
+        val sortedIds = noteIds.distinct().sorted()
+        suspend fun lockAt(index: Int): T {
+            if (index >= sortedIds.size) {
+                return block()
+            }
+            return noteMutex(sortedIds[index]).withLock {
+                lockAt(index + 1)
+            }
+        }
+        return lockAt(0)
+    }
 
     suspend fun initializeIfNeeded() {
         val starterCustomFolders = listOf(
@@ -325,6 +354,8 @@ class NotesRepository @VisibleForTesting internal constructor(
 
         try {
             onAfterLegacyVerifiedBeforeCryptoForTest?.invoke(noteId)
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: NoteProtectionFailureException) {
             return NoteUnlockOutcome.Failure(ex.error)
         } catch (_: Throwable) {
@@ -347,6 +378,8 @@ class NotesRepository @VisibleForTesting internal constructor(
                     kdfIterations = kdfIterations
                 )
             }
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: NoteProtectionFailureException) {
             return NoteUnlockOutcome.Failure(ex.error)
         } catch (_: Throwable) {
@@ -376,6 +409,9 @@ class NotesRepository @VisibleForTesting internal constructor(
                         migrated
                     }
                 }
+            } catch (ex: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                return NoteUnlockOutcome.Failure(NoteProtectionError.PersistenceFailed)
             } catch (ex: NoteProtectionFailureException) {
                 return NoteUnlockOutcome.Failure(ex.error)
             } catch (_: Throwable) {
@@ -385,6 +421,8 @@ class NotesRepository @VisibleForTesting internal constructor(
             // 4. Pós-commit: caso ocorra falha em registerSession, o envelope V1 válido já está salvo.
             try {
                 onAfterMigrationCommitBeforeSessionRegisterForTest?.invoke(noteId)
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (_: NoteSessionVaultClosedException) {
                 return NoteUnlockOutcome.Failure(NoteProtectionError.SessionClosed)
             } catch (_: Throwable) {
@@ -419,6 +457,8 @@ class NotesRepository @VisibleForTesting internal constructor(
             withContext(Dispatchers.Default) {
                 NoteProtectionCoordinator.decryptMigratedEntity(entity, passwordChars)
             }
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: NoteProtectionFailureException) {
             return NoteUnlockOutcome.Failure(ex.error)
         } catch (_: Throwable) {
@@ -448,6 +488,7 @@ class NotesRepository @VisibleForTesting internal constructor(
         migratedFromLegacy: Boolean
     ): NoteUnlockOutcome {
         val noteId = committedEntity.id
+        val sessionGeneration: Long
         synchronized(sessionLock) {
             if (isVaultClosed ||
                 lockAllEpoch.get() != startGlobalEpoch ||
@@ -468,6 +509,8 @@ class NotesRepository @VisibleForTesting internal constructor(
                 return NoteUnlockOutcome.Failure(NoteProtectionError.MigrationFailed)
             }
 
+            sessionGeneration = nextSessionGeneration.incrementAndGet()
+            noteSessionGenerations[noteId] = sessionGeneration
             unlockedPayloads.value = unlockedPayloads.value + (noteId to payload)
             unlockedLegacyIds.value = unlockedLegacyIds.value - noteId
         }
@@ -479,62 +522,138 @@ class NotesRepository @VisibleForTesting internal constructor(
         )
         return NoteUnlockOutcome.Success(
             unlockedNote = domainNote,
-            migratedFromLegacy = migratedFromLegacy
+            migratedFromLegacy = migratedFromLegacy,
+            sessionGeneration = sessionGeneration
         )
     }
 
-    suspend fun verifyAndRemoveNoteLock(noteId: String, password: String): Boolean {
-        if (noteId.isBlank()) return false
+    suspend fun verifyAndRemoveNoteLock(noteId: String, password: String): Boolean =
+        verifyAndRemoveNoteLockWithOutcome(noteId, password) is NoteLockRemovalOutcome.Success
+
+    suspend fun verifyAndRemoveNoteLockWithOutcome(
+        noteId: String,
+        password: String
+    ): NoteLockRemovalOutcome {
+        if (noteId.isBlank()) {
+            return NoteLockRemovalOutcome.Failure(NoteProtectionError.NoteNotFound)
+        }
         val passwordChars = password.toCharArray()
         return try {
             noteMutex(noteId).withLock {
-                val entity = withContext(Dispatchers.IO) {
-                    noteDao.getById(noteId)
-                } ?: return@withLock false
-                if (!entity.isLocked) return@withLock true
+                val entity = try {
+                    withContext(Dispatchers.IO) { noteDao.getById(noteId) }
+                } catch (ex: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.PersistenceFailed)
+                } catch (_: Throwable) {
+                    return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.PersistenceFailed)
+                } ?: return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.NoteNotFound)
+
+                if (!entity.isLocked) {
+                    return@withLock NoteLockRemovalOutcome.Success(
+                        NoteProtectionCoordinator.toDomainNote(
+                            entity = entity,
+                            isUnlockedTemp = false,
+                            decryptedPayload = null
+                        )
+                    )
+                }
 
                 when (entity.cryptoVersion) {
                     0 -> {
                         val ok = withContext(Dispatchers.Default) {
                             LockUtils.verifyPassword(passwordChars, entity.lockSalt, entity.lockHash)
                         }
-                        if (!ok) return@withLock false
-                        withContext(Dispatchers.IO) {
-                            db.withTransaction {
-                                val fresh = noteDao.getById(noteId) ?: return@withTransaction
-                                noteDao.upsert(
-                                    fresh.copy(
+                        if (!ok) {
+                            return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.IncorrectLegacyPassword)
+                        }
+                        val committedEntity = try {
+                            withContext(Dispatchers.IO) {
+                                db.withTransaction {
+                                    val fresh = noteDao.getById(noteId)
+                                        ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+                                    if (!fresh.isLocked ||
+                                        fresh.cryptoVersion != 0 ||
+                                        fresh.lockSalt != entity.lockSalt ||
+                                        fresh.lockHash != entity.lockHash
+                                    ) {
+                                        throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
+                                    }
+                                    onInsideVerifyAndRemoveBeforeWriteForTest?.invoke(noteId)
+                                    val unlocked = fresh.copy(
                                         isLocked = false,
                                         lockSalt = null,
                                         lockHash = null,
                                         passwordHint = null
                                     )
-                                )
+                                    noteDao.upsert(unlocked)
+                                    unlocked
+                                }
                             }
+                        } catch (ex: NoteProtectionFailureException) {
+                            return@withLock NoteLockRemovalOutcome.Failure(ex.error)
+                        } catch (ex: CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                            return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.PersistenceFailed)
+                        } catch (_: Throwable) {
+                            return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.PersistenceFailed)
                         }
                         invalidateSessionLocked(noteId)
-                        true
+                        NoteLockRemovalOutcome.Success(
+                            NoteProtectionCoordinator.toDomainNote(
+                                entity = committedEntity,
+                                isUnlockedTemp = false,
+                                decryptedPayload = null
+                            )
+                        )
                     }
                     CryptoConfig.CRYPTO_VERSION_V1 -> {
                         val payload = try {
                             withContext(Dispatchers.Default) {
                                 NoteProtectionCoordinator.verifyPasswordAndDecryptPayload(entity, passwordChars)
                             }
-                        } catch (_: NoteProtectionFailureException) {
-                            return@withLock false
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: NoteProtectionFailureException) {
+                            return@withLock NoteLockRemovalOutcome.Failure(ex.error)
+                        } catch (_: Throwable) {
+                            return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.InvalidEnvelope)
                         }
-                        withContext(Dispatchers.IO) {
-                            db.withTransaction {
-                                val fresh = noteDao.getById(noteId) ?: return@withTransaction
-                                noteDao.upsert(
-                                    NoteProtectionCoordinator.restoreUnlockedEntityFromPayload(fresh, payload)
-                                )
+                        val committedEntity = try {
+                            withContext(Dispatchers.IO) {
+                                db.withTransaction {
+                                    val fresh = noteDao.getById(noteId)
+                                        ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+                                    if (!fresh.isLocked ||
+                                        fresh.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1 ||
+                                        fresh.encryptedEnvelopeJson != entity.encryptedEnvelopeJson
+                                    ) {
+                                        throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
+                                    }
+                                    onInsideVerifyAndRemoveBeforeWriteForTest?.invoke(noteId)
+                                    val unlocked = NoteProtectionCoordinator.restoreUnlockedEntityFromPayload(fresh, payload)
+                                    noteDao.upsert(unlocked)
+                                    unlocked
+                                }
                             }
+                        } catch (ex: NoteProtectionFailureException) {
+                            return@withLock NoteLockRemovalOutcome.Failure(ex.error)
+                        } catch (ex: CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                            return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.PersistenceFailed)
+                        } catch (_: Throwable) {
+                            return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.PersistenceFailed)
                         }
                         invalidateSessionLocked(noteId)
-                        true
+                        NoteLockRemovalOutcome.Success(
+                            NoteProtectionCoordinator.toDomainNote(
+                                entity = committedEntity,
+                                isUnlockedTemp = false,
+                                decryptedPayload = null
+                            )
+                        )
                     }
-                    else -> false
+                    else -> NoteLockRemovalOutcome.Failure(NoteProtectionError.UnsupportedCryptoVersion)
                 }
             }
         } finally {
@@ -600,21 +719,50 @@ class NotesRepository @VisibleForTesting internal constructor(
     }
 
     suspend fun deleteFolder(id: String) {
-        val now = Instant.now().toString()
-        val notes = noteDao.getAllOnce()
-        val toUpdate = notes.mapNotNull { n ->
-            if (n.folderId != id || n.deletedAt != null) return@mapNotNull null
-            val isLockedClosed = n.isLocked && !isNoteUnlockedInMemory(n)
-            if (isLockedClosed) {
-                n.copy(folderId = "notas")
-            } else {
-                n.copy(deletedAt = now)
+        while (true) {
+            val candidateIds = noteDao.getAllOnce()
+                .filter { it.folderId == id && it.deletedAt == null }
+                .map { it.id }
+                .distinct()
+                .sorted()
+            if (candidateIds.isEmpty()) {
+                val folderDeleted = db.withTransaction {
+                    val remaining = noteDao.getAllOnce().any { it.folderId == id && it.deletedAt == null }
+                    if (!remaining) {
+                        folderDao.deleteById(id)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (folderDeleted) break
+                continue
             }
+            onBatchCandidatesCollectedForTest?.invoke("deleteFolder", candidateIds)
+            val allCovered = withSortedNoteMutexes(candidateIds) {
+                db.withTransaction {
+                    val now = Instant.now().toString()
+                    for (noteId in candidateIds) {
+                        val fresh = noteDao.getById(noteId) ?: continue
+                        if (fresh.folderId != id || fresh.deletedAt != null) continue
+                        val isLockedClosed = fresh.isLocked && !isNoteUnlockedInMemory(fresh)
+                        if (isLockedClosed) {
+                            noteDao.updateFolderId(noteId, "notas")
+                        } else {
+                            noteDao.markSoftDeletedIfActive(noteId, now)
+                        }
+                    }
+                    val remaining = noteDao.getAllOnce().any { it.folderId == id && it.deletedAt == null }
+                    if (!remaining) {
+                        folderDao.deleteById(id)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            if (allCovered) break
         }
-        if (toUpdate.isNotEmpty()) {
-            noteDao.insertAll(toUpdate)
-        }
-        folderDao.deleteById(id)
     }
 
     // Note operations
@@ -650,109 +798,133 @@ class NotesRepository @VisibleForTesting internal constructor(
             note
         }
         noteMutex(finalNote.id).withLock {
-            val existing = noteDao.getById(finalNote.id)
-            if (existing != null && existing.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && existing.isLocked) {
-                // Preserva integralmente o envelope V1 e os campos limpos no banco (Etapa 2B.3 tratará re-cifragem contínua).
-                noteDao.upsert(
-                    existing.copy(
-                        folderId = finalNote.folderId,
-                        updatedAt = finalNote.updatedAt,
-                        timeFormatted = finalNote.timeFormatted,
-                        dateCategory = finalNote.dateCategory,
-                        isPinned = finalNote.isPinned,
-                        deletedAt = finalNote.deletedAt,
-                        hasScan = existing.hasScan || finalNote.hasScan
+            db.withTransaction {
+                val existing = noteDao.getById(finalNote.id)
+                if (existing != null && existing.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && existing.isLocked) {
+                    // D1: Notas V1 são somente leitura para conteúdo nesta etapa; persiste apenas metadados seguros
+                    // sem sobrescrever unlockedPayloads nem divergir do envelope autenticado.
+                    noteDao.upsert(
+                        existing.copy(
+                            folderId = finalNote.folderId,
+                            updatedAt = finalNote.updatedAt,
+                            timeFormatted = finalNote.timeFormatted,
+                            dateCategory = finalNote.dateCategory,
+                            isPinned = finalNote.isPinned,
+                            deletedAt = finalNote.deletedAt,
+                            hasScan = existing.hasScan
+                        )
                     )
-                )
-                synchronized(sessionLock) {
-                    if (!isVaultClosed && sessionVault.hasActiveSession(finalNote.id) &&
-                        unlockedPayloads.value.containsKey(finalNote.id)
-                    ) {
-                        unlockedPayloads.value = unlockedPayloads.value +
-                            (finalNote.id to NoteProtectionCoordinator.payloadFromDomainNote(finalNote))
-                    }
+                } else if (existing != null && existing.cryptoVersion != 0) {
+                    // Ignora escrita direta em notas com cryptoVersion desconhecido.
+                } else {
+                    noteDao.upsert(finalNote.toEntity())
                 }
-            } else {
-                noteDao.upsert(finalNote.toEntity())
             }
         }
     }
 
     suspend fun softDeleteNote(id: String) {
         noteMutex(id).withLock {
-            val existing = noteDao.getById(id) ?: return@withLock
-            if (existing.deletedAt == null) {
-                noteDao.upsert(existing.copy(deletedAt = Instant.now().toString()))
+            db.withTransaction {
+                noteDao.markSoftDeletedIfActive(id, Instant.now().toString())
             }
         }
     }
 
     suspend fun softDeleteNotes(ids: List<String>): Pair<Int, Int> {
-        val all = noteDao.getAllOnce()
-        val now = Instant.now().toString()
-        var deleted = 0
-        var skippedLocked = 0
-        val updates = mutableListOf<NoteEntity>()
-        for (n in all) {
-            if (n.id !in ids || n.deletedAt != null) continue
-            if (n.isLocked && !isNoteUnlockedInMemory(n)) {
-                skippedLocked++
-            } else {
-                deleted++
-                updates.add(n.copy(deletedAt = now))
+        val distinctIds = ids.distinct().sorted()
+        if (distinctIds.isEmpty()) return 0 to 0
+        onBatchCandidatesCollectedForTest?.invoke("softDeleteNotes", distinctIds)
+        return withSortedNoteMutexes(distinctIds) {
+            db.withTransaction {
+                val now = Instant.now().toString()
+                var deleted = 0
+                var skippedLocked = 0
+                for (id in distinctIds) {
+                    val fresh = noteDao.getById(id) ?: continue
+                    if (fresh.deletedAt != null) continue
+                    if (fresh.isLocked && !isNoteUnlockedInMemory(fresh)) {
+                        skippedLocked++
+                    } else if (noteDao.markSoftDeletedIfActive(id, now) > 0) {
+                        deleted++
+                    }
+                }
+                deleted to skippedLocked
             }
         }
-        if (updates.isNotEmpty()) noteDao.insertAll(updates)
-        return deleted to skippedLocked
     }
 
     suspend fun moveNotes(ids: List<String>, targetFolderId: String): Pair<Int, Int> {
         if (targetFolderId == "trash" || targetFolderId == "all") return 0 to 0
-        val all = noteDao.getAllOnce()
-        var moved = 0
-        var skippedLocked = 0
-        val updates = mutableListOf<NoteEntity>()
-        for (n in all) {
-            if (n.id !in ids) continue
-            if (n.isLocked && !isNoteUnlockedInMemory(n)) {
-                skippedLocked++
-            } else {
-                moved++
-                updates.add(n.copy(folderId = targetFolderId))
+        val distinctIds = ids.distinct().sorted()
+        if (distinctIds.isEmpty()) return 0 to 0
+        onBatchCandidatesCollectedForTest?.invoke("moveNotes", distinctIds)
+        return withSortedNoteMutexes(distinctIds) {
+            db.withTransaction {
+                var moved = 0
+                var skippedLocked = 0
+                for (id in distinctIds) {
+                    val fresh = noteDao.getById(id) ?: continue
+                    if (fresh.isLocked && !isNoteUnlockedInMemory(fresh)) {
+                        skippedLocked++
+                    } else if (noteDao.updateFolderId(id, targetFolderId) > 0) {
+                        moved++
+                    }
+                }
+                moved to skippedLocked
             }
         }
-        if (updates.isNotEmpty()) noteDao.insertAll(updates)
-        return moved to skippedLocked
     }
 
     suspend fun restoreNote(id: String) {
         noteMutex(id).withLock {
-            val existing = noteDao.getById(id) ?: return@withLock
-            noteDao.upsert(existing.copy(deletedAt = null))
+            db.withTransaction {
+                noteDao.clearDeletedAt(id)
+            }
         }
     }
 
     suspend fun purgeNote(id: String) {
         noteMutex(id).withLock {
-            noteLockVersion(id).incrementAndGet()
-            noteDao.deleteById(id)
+            db.withTransaction {
+                val existing = noteDao.getById(id)
+                if (existing != null) {
+                    noteDao.deleteById(id)
+                }
+            }
             invalidateSessionLocked(id)
         }
     }
 
     suspend fun purgeTrash() {
-        val trashed = noteDao.getTrashedOnce()
-        trashed.forEach { entity ->
-            noteLockVersion(entity.id).incrementAndGet()
-            invalidateSessionLocked(entity.id)
+        val candidateIds = noteDao.getTrashedOnce()
+            .map { it.id }
+            .distinct()
+            .sorted()
+        if (candidateIds.isEmpty()) return
+        onBatchCandidatesCollectedForTest?.invoke("purgeTrash", candidateIds)
+        val deletedIds = withSortedNoteMutexes(candidateIds) {
+            db.withTransaction {
+                val removed = mutableListOf<String>()
+                for (id in candidateIds) {
+                    val fresh = noteDao.getById(id) ?: continue
+                    if (fresh.deletedAt == null) continue
+                    if (noteDao.deleteIfTrashed(id) > 0) {
+                        removed.add(id)
+                    }
+                }
+                removed
+            }
         }
-        noteDao.purgeAllTrashed()
+        deletedIds.forEach { invalidateSessionLocked(it) }
     }
 
     suspend fun togglePin(id: String) {
         noteMutex(id).withLock {
-            val existing = noteDao.getById(id) ?: return@withLock
-            noteDao.upsert(existing.copy(isPinned = !existing.isPinned))
+            db.withTransaction {
+                val existing = noteDao.getById(id) ?: return@withTransaction
+                noteDao.upsert(existing.copy(isPinned = !existing.isPinned))
+            }
         }
     }
 
@@ -762,18 +934,42 @@ class NotesRepository @VisibleForTesting internal constructor(
         salt: String? = null,
         hash: String? = null,
         hint: String? = null
-    ) {
-        noteMutex(id).withLock {
-            val existing = noteDao.getById(id) ?: return@withLock
-            noteDao.upsert(
-                existing.copy(
-                    isLocked = isLocked,
-                    lockSalt = if (isLocked) salt else null,
-                    lockHash = if (isLocked) hash else null,
-                    passwordHint = if (isLocked) hint else null
-                )
-            )
-            invalidateSessionLocked(id)
+    ): NoteLockUpdateOutcome {
+        if (id.isBlank()) {
+            return NoteLockUpdateOutcome.Failure(NoteProtectionError.NoteNotFound)
+        }
+        if (isLocked && (salt.isNullOrBlank() || hash.isNullOrBlank())) {
+            return NoteLockUpdateOutcome.Failure(NoteProtectionError.OperationNotAllowed)
+        }
+        return noteMutex(id).withLock {
+            try {
+                withContext(Dispatchers.IO) {
+                    db.withTransaction {
+                        val existing = noteDao.getById(id)
+                            ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+                        if (existing.cryptoVersion != 0 || existing.encryptedEnvelopeJson != null) {
+                            throw NoteProtectionFailureException(NoteProtectionError.OperationNotAllowed)
+                        }
+                        noteDao.upsert(
+                            existing.copy(
+                                isLocked = isLocked,
+                                lockSalt = if (isLocked) salt else null,
+                                lockHash = if (isLocked) hash else null,
+                                passwordHint = if (isLocked) hint else null
+                            )
+                        )
+                    }
+                }
+                invalidateSessionLocked(id)
+                NoteLockUpdateOutcome.Success
+            } catch (ex: NoteProtectionFailureException) {
+                NoteLockUpdateOutcome.Failure(ex.error)
+            } catch (ex: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                NoteLockUpdateOutcome.Failure(NoteProtectionError.PersistenceFailed)
+            } catch (_: Throwable) {
+                NoteLockUpdateOutcome.Failure(NoteProtectionError.PersistenceFailed)
+            }
         }
     }
 
@@ -783,6 +979,7 @@ class NotesRepository @VisibleForTesting internal constructor(
 
     fun unlockNoteTemp(id: String) {
         synchronized(sessionLock) {
+            if (isVaultClosed) return
             unlockedLegacyIds.value = unlockedLegacyIds.value + id
         }
     }
@@ -790,6 +987,7 @@ class NotesRepository @VisibleForTesting internal constructor(
     fun lockAllNotes() {
         lockAllEpoch.incrementAndGet()
         synchronized(sessionLock) {
+            noteSessionGenerations.clear()
             unlockedLegacyIds.value = emptySet()
             unlockedPayloads.value = emptyMap()
             sessionVault.invalidateAll()
@@ -800,15 +998,35 @@ class NotesRepository @VisibleForTesting internal constructor(
         lockAllEpoch.incrementAndGet()
         synchronized(sessionLock) {
             isVaultClosed = true
+            noteSessionGenerations.clear()
             unlockedLegacyIds.value = emptySet()
             unlockedPayloads.value = emptyMap()
             sessionVault.close()
         }
     }
 
+    fun isSessionActiveForNote(noteId: String): Boolean {
+        synchronized(sessionLock) {
+            if (isVaultClosed) return false
+            val activeV1 = unlockedPayloads.value.containsKey(noteId) && sessionVault.hasActiveSession(noteId)
+            val activeLegacy = unlockedLegacyIds.value.contains(noteId)
+            return activeV1 || activeLegacy
+        }
+    }
+
+    fun lockNoteIfSessionMatches(noteId: String, expectedSessionGeneration: Long): Boolean {
+        synchronized(sessionLock) {
+            if (expectedSessionGeneration <= 0L) return false
+            if (noteSessionGenerations[noteId] != expectedSessionGeneration) return false
+            invalidateSessionLocked(noteId)
+            return true
+        }
+    }
+
     private fun invalidateSessionLocked(id: String) {
         noteLockVersion(id).incrementAndGet()
         synchronized(sessionLock) {
+            noteSessionGenerations.remove(id)
             unlockedLegacyIds.value = unlockedLegacyIds.value - id
             unlockedPayloads.value = unlockedPayloads.value - id
             sessionVault.invalidateSession(id)

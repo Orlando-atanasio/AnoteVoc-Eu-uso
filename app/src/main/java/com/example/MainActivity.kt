@@ -317,6 +317,9 @@ fun AnoteVoceRoot(
                         onVerifyAndRemoveLock = { pass ->
                             viewModel.verifyAndRemoveNoteLock(activeNote, pass)
                         },
+                        onVerifyAndRemoveLockWithOutcome = { pass ->
+                            viewModel.verifyAndRemoveNoteLockWithOutcome(activeNote, pass)
+                        },
                         onDeleteNote = { viewModel.softDeleteNote(activeNote.id) },
                         onMoveNote = { target -> viewModel.moveSingleNote(activeNote.id, target) },
                         onNewNote = { viewModel.createNewNote(currentFolderId) },
@@ -341,10 +344,11 @@ fun AnoteVoceRoot(
         // Passcode unlock modal
         pendingLockedNote?.let { locked ->
             PasscodePromptDialog(
-                noteTitle = locked.title.ifBlank { "Nota" },
-                hint = locked.passwordHint,
+                noteTitle = if (locked.isV1ProtectedClosed) locked.title else locked.title.ifBlank { "Nota" },
+                hint = if (locked.isV1ProtectedClosed) null else locked.passwordHint,
                 hasError = unlockError,
                 errorMessage = unlockErrorMessage,
+                isProtectedMetadataHidden = locked.isV1ProtectedClosed,
                 onDismiss = { viewModel.dismissUnlockPrompt() },
                 onUnlock = { pass -> viewModel.submitUnlockPendingNote(pass) }
             )

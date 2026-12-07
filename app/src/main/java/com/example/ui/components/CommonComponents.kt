@@ -438,13 +438,25 @@ fun PasscodePromptDialog(
     hasError: Boolean,
     onDismiss: () -> Unit,
     onUnlock: (String) -> Unit,
-    errorMessage: String? = null
+    errorMessage: String? = null,
+    isProtectedMetadataHidden: Boolean = false
 ) {
-    var password by remember(noteTitle) { mutableStateOf("") }
-    var localError by remember(noteTitle) { mutableStateOf(false) }
+    var password by remember(noteTitle, isProtectedMetadataHidden) { mutableStateOf("") }
+    var localError by remember(noteTitle, isProtectedMetadataHidden) { mutableStateOf(false) }
 
     LaunchedEffect(hasError) {
         if (hasError) localError = true
+    }
+
+    val resolvedTitle = when {
+        noteTitle.isNotBlank() -> noteTitle
+        isProtectedMetadataHidden -> "Nota protegida"
+        else -> "Nota"
+    }
+    val subtitleText = if (isProtectedMetadataHidden) {
+        "Esta nota está protegida com senha. O título e a dica ficam ocultos até o desbloqueio."
+    } else {
+        "Esta nota está protegida com senha."
     }
 
     Dialog(
@@ -483,7 +495,7 @@ fun PasscodePromptDialog(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = noteTitle.ifBlank { "Nota" },
+                        text = resolvedTitle,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = AnoteColors.TextPrimary,
@@ -491,10 +503,11 @@ fun PasscodePromptDialog(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Esta nota está protegida com senha.",
+                        text = subtitleText,
                         fontSize = 13.sp,
                         color = AnoteColors.TextSecondary,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("passcode_subtitle")
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Box(

@@ -23,6 +23,8 @@ import com.example.utils.BackupManager
 import com.example.utils.BackupParseResult
 import com.example.utils.BackupShareResult
 import com.example.utils.LockUtils
+import com.example.utils.NoteLockRemovalOutcome
+import com.example.utils.NoteLockUpdateOutcome
 import com.example.utils.NoteSessionVault
 import com.example.utils.NoteUnlockOutcome
 import com.example.utils.ParsedBackup
@@ -43,6 +45,8 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ViewMode {
     NOTES_LIST,
@@ -158,6 +162,18 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private var autoLockJob: Job? = null
     private var lastShareKey: String? = null
+    private val uiGlobalSessionEpoch = AtomicLong(0L)
+    private val uiNoteSessionEpochs = ConcurrentHashMap<String, AtomicLong>()
+    private val unlockRequestSeq = ConcurrentHashMap<String, AtomicLong>()
+
+    @VisibleForTesting
+    internal var onAfterUnlockSuccessBeforeUiApplyForTest: (suspend (noteId: String) -> Unit)? = null
+
+    private fun noteSessionEpoch(noteId: String): AtomicLong =
+        uiNoteSessionEpochs.computeIfAbsent(noteId) { AtomicLong(0L) }
+
+    private fun noteUnlockSeq(noteId: String): AtomicLong =
+        unlockRequestSeq.computeIfAbsent(noteId) { AtomicLong(0L) }
 
     val currentNote: StateFlow<Note?> = combine(notes, _currentNoteId, _activeFallbackNote) { list, id, fallback ->
         if (id == null) null else fallback?.takeIf { it.id == id } ?: list.firstOrNull { it.id == id }
@@ -248,6 +264,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     // Navigation
     fun goToFolder(folderId: String) {
         registerUserActivity()
+        if (currentNote.value?.isLocked == true) {
+            clearBodyHistory()
+        }
         _activeFallbackNote.value = null
         _currentNoteId.value = null
         _currentFolderId.value = folderId
@@ -259,6 +278,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun openNote(note: Note) {
         registerUserActivity()
         if (note.isLockedClosed) {
+            noteUnlockSeq(note.id).incrementAndGet()
             _unlockError.value = false
             _unlockErrorMessage.value = null
             _pendingLockedNote.value = note
@@ -271,6 +291,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUnlockPrompt() {
+        _pendingLockedNote.value?.id?.let { noteUnlockSeq(it).incrementAndGet() }
         _pendingLockedNote.value = null
         _unlockError.value = false
         _unlockErrorMessage.value = null
@@ -278,15 +299,29 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun submitUnlockPendingNote(password: String) {
         val target = _pendingLockedNote.value ?: return
+        val noteId = target.id
+        val startGlobalEpoch = uiGlobalSessionEpoch.get()
+        val startNoteEpoch = noteSessionEpoch(noteId).get()
+        val reqSeq = noteUnlockSeq(noteId).incrementAndGet()
         _unlockError.value = false
         _unlockErrorMessage.value = null
         viewModelScope.launch {
-            when (val outcome = repository.unlockAndMigrateNote(target.id, password)) {
+            when (val outcome = repository.unlockAndMigrateNote(noteId, password)) {
                 is NoteUnlockOutcome.Success -> {
+                    onAfterUnlockSuccessBeforeUiApplyForTest?.invoke(noteId)
+                    val stillValid = _pendingLockedNote.value?.id == noteId &&
+                        noteUnlockSeq(noteId).get() == reqSeq &&
+                        uiGlobalSessionEpoch.get() == startGlobalEpoch &&
+                        noteSessionEpoch(noteId).get() == startNoteEpoch &&
+                        repository.isSessionActiveForNote(noteId)
+                    if (!stillValid) {
+                        repository.lockNoteIfSessionMatches(noteId, outcome.sessionGeneration)
+                        return@launch
+                    }
                     val unlocked = outcome.unlockedNote
                     seedHistoryFor(unlocked)
                     _activeFallbackNote.value = unlocked
-                    _currentNoteId.value = target.id
+                    _currentNoteId.value = noteId
                     _viewMode.value = ViewMode.NOTE_EDITOR
                     _pendingLockedNote.value = null
                     _unlockError.value = false
@@ -294,8 +329,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     resetAutoLockTimer()
                 }
                 is NoteUnlockOutcome.Failure -> {
-                    _unlockErrorMessage.value = outcome.error.userMessage
-                    _unlockError.value = true
+                    val stillCurrentPrompt = _pendingLockedNote.value?.id == noteId &&
+                        noteUnlockSeq(noteId).get() == reqSeq
+                    if (stillCurrentPrompt) {
+                        _unlockErrorMessage.value = outcome.error.userMessage
+                        _unlockError.value = true
+                    }
                 }
             }
         }
@@ -304,6 +343,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun backFromEditor() {
         registerUserActivity()
         val note = currentNote.value
+        if (note?.isLocked == true) {
+            clearBodyHistory()
+        }
         _activeFallbackNote.value = null
         _currentNoteId.value = null
         _viewMode.value = ViewMode.NOTES_LIST
@@ -416,9 +458,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isV1ReadOnlyLockedNote(note: Note): Boolean = note.isV1ReadOnly
+
     fun updateNoteTitle(noteId: String, title: String) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         if (note.title == title) return
         val updated = note.copy(title = title)
         updateFallbackIfMatching(updated)
@@ -438,6 +483,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         val cleanTables = when {
             tables != null -> tables.map { tbl ->
                 tbl.copy(position = tbl.position?.coerceIn(0, body.length))
@@ -489,6 +535,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun updateNoteFormat(noteId: String, format: NoteFormat) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         val updated = note.copy(format = format)
         updateFallbackIfMatching(updated)
         viewModelScope.launch {
@@ -499,6 +546,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun updateNotePageBackground(noteId: String, pageBackground: String?) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         val updated = note.copy(pageBackground = pageBackground)
         updateFallbackIfMatching(updated)
         viewModelScope.launch {
@@ -509,6 +557,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun updateNotePageColor(noteId: String, pageColor: String?) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         val updated = note.copy(pageColor = pageColor)
         updateFallbackIfMatching(updated)
         viewModelScope.launch {
@@ -523,6 +572,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         val cleanChecklist = checklist?.takeIf { it.isNotEmpty() }
         val nextFormat = when {
             cleanChecklist == null -> note.format?.copy(checklistPosition = null)
@@ -545,6 +595,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         val cleanTables = tables.mapIndexed { idx, tbl ->
             val stableId = tbl.id.ifBlank { "table_$idx" }
             tbl.copy(
@@ -591,6 +642,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         if (table == null) {
             updateNoteTables(noteId, emptyList(), historyKind)
         } else {
@@ -604,6 +656,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun attachScanToNote(noteId: String, scanPath: String?) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         val updated = note.copy(
             hasScan = !scanPath.isNullOrBlank(),
             scanDataUrl = scanPath
@@ -617,6 +670,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun moveSingleNote(noteId: String, targetFolderId: String) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
+        if (note.isLocked) clearBodyHistory()
         _activeFallbackNote.value = null
         _currentNoteId.value = null
         _viewMode.value = ViewMode.NOTES_LIST
@@ -628,6 +682,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun softDeleteNote(noteId: String) {
         registerUserActivity()
         if (_currentNoteId.value == noteId) {
+            if (currentNote.value?.isLocked == true) clearBodyHistory()
             _activeFallbackNote.value = null
             _currentNoteId.value = null
             _viewMode.value = ViewMode.NOTES_LIST
@@ -700,48 +755,55 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 s to h
             }
             val cleanHint = hint.trim().ifEmpty { null }
-            repository.setNoteLock(noteId, true, salt, hash, cleanHint)
-            findActiveNote(noteId)?.let {
-                updateFallbackIfMatching(
-                    it.copy(
-                        isLocked = true,
-                        isUnlockedTemp = false,
-                        lockSalt = salt,
-                        lockHash = hash,
-                        passwordHint = cleanHint
-                    )
-                )
-            }
-        }
-    }
-
-    suspend fun verifyAndRemoveNoteLock(note: Note, password: String): Boolean {
-        registerUserActivity()
-        val ok = repository.verifyAndRemoveNoteLock(note.id, password)
-        if (ok) {
-            val refreshed = repository.getNoteById(note.id)
-            if (refreshed != null) {
-                updateFallbackIfMatching(refreshed)
-            } else {
-                findActiveNote(note.id)?.let {
-                    updateFallbackIfMatching(
-                        it.copy(
-                            isLocked = false,
-                            isUnlockedTemp = false,
-                            lockSalt = null,
-                            lockHash = null,
-                            passwordHint = null,
-                            cryptoVersion = 0
-                        )
-                    )
+            when (val outcome = repository.setNoteLock(noteId, true, salt, hash, cleanHint)) {
+                is NoteLockUpdateOutcome.Success -> {
+                    noteSessionEpoch(noteId).incrementAndGet()
+                    noteUnlockSeq(noteId).incrementAndGet()
+                    if (_currentNoteId.value == noteId) {
+                        _activeFallbackNote.value = null
+                        _currentNoteId.value = null
+                        _viewMode.value = ViewMode.NOTES_LIST
+                    }
+                    if (historyNoteId == noteId || currentNote.value?.id == noteId) {
+                        clearBodyHistory()
+                    }
+                    showToast("Nota protegida e bloqueada.")
+                }
+                is NoteLockUpdateOutcome.Failure -> {
+                    showToast(outcome.error.userMessage)
                 }
             }
         }
-        return ok
     }
 
+    suspend fun verifyAndRemoveNoteLockWithOutcome(
+        note: Note,
+        password: String
+    ): NoteLockRemovalOutcome {
+        registerUserActivity()
+        val outcome = repository.verifyAndRemoveNoteLockWithOutcome(note.id, password)
+        if (outcome is NoteLockRemovalOutcome.Success) {
+            noteSessionEpoch(note.id).incrementAndGet()
+            updateFallbackIfMatching(outcome.unlockedNote)
+        }
+        return outcome
+    }
+
+    suspend fun verifyAndRemoveNoteLock(note: Note, password: String): Boolean =
+        verifyAndRemoveNoteLockWithOutcome(note, password) is NoteLockRemovalOutcome.Success
+
     fun lockNote(noteId: String) {
+        noteSessionEpoch(noteId).incrementAndGet()
+        noteUnlockSeq(noteId).incrementAndGet()
         repository.lockNote(noteId)
+        if (historyNoteId == noteId) {
+            clearBodyHistory()
+        }
+        if (_pendingLockedNote.value?.id == noteId) {
+            _pendingLockedNote.value = null
+            _unlockError.value = false
+            _unlockErrorMessage.value = null
+        }
         val active = currentNote.value
         if (active != null && active.id == noteId && active.isLocked) {
             _activeFallbackNote.value = null
@@ -753,8 +815,15 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lockAllNotes() {
+        uiGlobalSessionEpoch.incrementAndGet()
         repository.lockAllNotes()
+        _pendingLockedNote.value = null
+        _unlockError.value = false
+        _unlockErrorMessage.value = null
         val active = currentNote.value
+        if (active?.isLocked == true || historyNoteId != null) {
+            clearBodyHistory()
+        }
         if (active != null && active.isLocked) {
             _activeFallbackNote.value = null
             _currentNoteId.value = null
@@ -766,8 +835,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         autoLockJob?.cancel()
-        bodyHistory.clear()
-        historyNoteId = null
+        uiGlobalSessionEpoch.incrementAndGet()
+        clearBodyHistory()
         _activeFallbackNote.value = null
         _pendingLockedNote.value = null
         _currentNoteId.value = null
@@ -782,6 +851,14 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     @VisibleForTesting
     internal fun getSessionVaultForTest(): NoteSessionVault = repository.getSessionVaultForTest()
+
+    @VisibleForTesting
+    internal fun getRepositoryForTest(): NotesRepository = repository
+
+    @VisibleForTesting
+    internal fun hasBodyHistoryForTest(noteId: String? = null): Boolean =
+        if (noteId == null) bodyHistory.isNotEmpty() || historyNoteId != null
+        else historyNoteId == noteId && bodyHistory.isNotEmpty()
 
     fun saveUserProfile(profile: UserProfile) {
         registerUserActivity()
@@ -804,8 +881,21 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun clearBodyHistory() {
+        bodyHistory.clear()
+        bodyCursor = -1
+        lastPushTimeMs = 0L
+        historyNoteId = null
+        _canUndo.value = false
+        _canRedo.value = false
+    }
+
     // Undo / Redo for Note Editor body & tables
     private fun seedHistoryFor(note: Note) {
+        if (isV1ReadOnlyLockedNote(note)) {
+            clearBodyHistory()
+            return
+        }
         historyNoteId = note.id
         bodyHistory.clear()
         val initialTables = note.resolvedTables().takeIf { it.isNotEmpty() }
@@ -827,6 +917,10 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun ensureHistorySeeded(note: Note) {
+        if (isV1ReadOnlyLockedNote(note)) {
+            if (historyNoteId == note.id) clearBodyHistory()
+            return
+        }
         if (historyNoteId != note.id) {
             seedHistoryFor(note)
         }
@@ -934,6 +1028,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun undoBody(noteId: String) {
         registerUserActivity()
+        val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         if (historyNoteId != noteId || bodyCursor <= 0) return
         bodyCursor -= 1
         val snap = bodyHistory[bodyCursor]
@@ -944,6 +1040,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun redoBody(noteId: String) {
         registerUserActivity()
+        val note = findActiveNote(noteId) ?: return
+        if (isV1ReadOnlyLockedNote(note)) return
         if (historyNoteId != noteId || bodyCursor >= bodyHistory.lastIndex) return
         bodyCursor += 1
         val snap = bodyHistory[bodyCursor]

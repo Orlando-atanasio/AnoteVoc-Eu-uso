@@ -99,6 +99,18 @@ interface NoteDao {
 
     @Query("DELETE FROM notes WHERE deletedAt IS NOT NULL")
     suspend fun purgeAllTrashed()
+
+    @Query("UPDATE notes SET folderId = :targetFolderId WHERE id = :id")
+    suspend fun updateFolderId(id: String, targetFolderId: String): Int
+
+    @Query("UPDATE notes SET deletedAt = :deletedAt WHERE id = :id AND deletedAt IS NULL")
+    suspend fun markSoftDeletedIfActive(id: String, deletedAt: String): Int
+
+    @Query("UPDATE notes SET deletedAt = NULL WHERE id = :id")
+    suspend fun clearDeletedAt(id: String): Int
+
+    @Query("DELETE FROM notes WHERE id = :id AND deletedAt IS NOT NULL")
+    suspend fun deleteIfTrashed(id: String): Int
 }
 
 @Database(

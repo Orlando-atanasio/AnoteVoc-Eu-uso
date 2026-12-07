@@ -32,17 +32,30 @@ sealed class NoteProtectionError(val userMessage: String) {
     data object SessionClosed : NoteProtectionError("A sessão protegida foi encerrada. Tente novamente.")
     data object NoteNotFound : NoteProtectionError("Esta nota não está mais disponível.")
     data object MigrationFailed : NoteProtectionError("Não foi possível concluir a atualização de proteção da nota.")
+    data object OperationNotAllowed : NoteProtectionError("Esta operação não é permitida para o estado atual da nota.")
+    data object ConcurrentModification : NoteProtectionError("Os dados de proteção da nota foram alterados. Tente novamente.")
 }
 
 sealed class NoteUnlockOutcome {
     data class Success(
         val unlockedNote: Note,
-        val migratedFromLegacy: Boolean
+        val migratedFromLegacy: Boolean,
+        val sessionGeneration: Long = 0L
     ) : NoteUnlockOutcome()
 
     data class Failure(
         val error: NoteProtectionError
     ) : NoteUnlockOutcome()
+}
+
+sealed class NoteLockUpdateOutcome {
+    data object Success : NoteLockUpdateOutcome()
+    data class Failure(val error: NoteProtectionError) : NoteLockUpdateOutcome()
+}
+
+sealed class NoteLockRemovalOutcome {
+    data class Success(val unlockedNote: Note) : NoteLockRemovalOutcome()
+    data class Failure(val error: NoteProtectionError) : NoteLockRemovalOutcome()
 }
 
 /**
@@ -363,6 +376,11 @@ object NoteProtectionCoordinator {
         }
     }
 
+    /**
+     * Restaura a entidade desbloqueada com os dados decifrados do envelope V1.
+     * Política D6: preserva integralmente conteúdo e título da nota e limpa `passwordHint` junto ao
+     * material de bloqueio (`lockSalt`/`lockHash`), mantendo consistência com o desbloqueio definitivo V0.
+     */
     fun restoreUnlockedEntityFromPayload(
         fresh: NoteEntity,
         payload: ProtectedNotePayloadV1

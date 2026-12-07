@@ -129,6 +129,19 @@ data class Note(
     val isLockedClosed: Boolean
         get() = isLocked && !isUnlockedTemp
 
+    val isV1ProtectedClosed: Boolean
+        get() = cryptoVersion == 1 && isLockedClosed
+
+    val isV1ReadOnly: Boolean
+        get() = cryptoVersion == 1 && isLocked
+
+    fun displayListTitle(): String =
+        when {
+            title.isNotBlank() -> title
+            isV1ProtectedClosed -> "Nota protegida"
+            else -> "Sem título"
+        }
+
     fun resolvedTables(): List<TableData> {
         val list = if (!tables.isNullOrEmpty()) tables else listOfNotNull(table)
         return list.mapIndexed { idx, tbl ->

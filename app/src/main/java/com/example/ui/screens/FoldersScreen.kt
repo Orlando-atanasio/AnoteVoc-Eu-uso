@@ -836,7 +836,7 @@ fun FoldersScreen(
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                 }
                                                 Text(
-                                                    text = note.title.ifBlank { "Sem título" },
+                                                    text = note.displayListTitle(),
                                                     fontSize = 16.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = AnoteColors.TextPrimary,
