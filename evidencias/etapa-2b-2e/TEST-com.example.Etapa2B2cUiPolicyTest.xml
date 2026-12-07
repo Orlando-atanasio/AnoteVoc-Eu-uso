@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.Etapa2B2cUiPolicyTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-07T23:06:11.110Z" hostname="localhost" time="13.75">
+  <properties/>
+  <testcase name="d6_closedV1PasscodePrompt_andListTitle_hideProtectedMetadata" classname="com.example.Etapa2B2cUiPolicyTest" time="11.425"/>
+  <testcase name="d1_v1ReadOnlyEditor_showsStickyBanner_disablesWriteControls_andAllowsSafeActions" classname="com.example.Etapa2B2cUiPolicyTest" time="1.736"/>
+  <testcase name="d5_removeLockPrompt_displaysTypedErrorMessageOnFailure" classname="com.example.Etapa2B2cUiPolicyTest" time="0.582"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.CryptoManagerApi26Test" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-07T23:09:09.777Z" hostname="localhost" time="5.77">
+  <properties/>
+  <testcase name="crypto core operates correctly on minimum supported Android API 26" classname="com.example.CryptoManagerApi26Test" time="5.769"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

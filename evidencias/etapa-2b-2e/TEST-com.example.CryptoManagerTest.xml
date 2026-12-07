@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.CryptoManagerTest" tests="26" skipped="0" failures="0" errors="0" timestamp="2026-12-07T23:09:15.572Z" hostname="localhost" time="95.419">
+  <properties/>
+  <testcase name="unsupported format version and invalid key or nonce sizes are rejected safely" classname="com.example.CryptoManagerTest" time="2.254"/>
+  <testcase name="legacy jca kdf identifier PBKDF2WithHmacSHA256 is explicitly rejected without silent fallback" classname="com.example.CryptoManagerTest" time="2.075"/>
+  <testcase name="kdf generates identical key for same password and same parameters" classname="com.example.CryptoManagerTest" time="2.623"/>
+  <testcase name="strict json parsing and gson deserialization reject missing, null, empty, malformed, and invalid fields" classname="com.example.CryptoManagerTest" time="3.466"/>
+  <testcase name="aes gcm generates unique nonces across consecutive encryptions" classname="com.example.CryptoManagerTest" time="0.009"/>
+  <testcase name="pre-kdf validation rejects invalid inputs deterministically with zero pbkdf2 executions" classname="com.example.CryptoManagerTest" time="6.818"/>
+  <testcase name="kdf generates different keys for same password with two different salts" classname="com.example.CryptoManagerTest" time="2.07"/>
+  <testcase name="auxiliary json parsers reject invalid syntax, missing, null, wrong-type, invalid values, and unknown keys" classname="com.example.CryptoManagerTest" time="1.995"/>
+  <testcase name="aes gcm rejects tampered ciphertext, nonce, tag, and aad without returning partial data" classname="com.example.CryptoManagerTest" time="0.002"/>
+  <testcase name="aes gcm handles empty, small, and large payloads cleanly" classname="com.example.CryptoManagerTest" time="0.278"/>
+  <testcase name="password rotation rewraps dek without re-encrypting note ciphertext" classname="com.example.CryptoManagerTest" time="5.593"/>
+  <testcase name="wipe zeroes sensitive byte and char arrays" classname="com.example.CryptoManagerTest" time="0.001"/>
+  <testcase name="derivePbkdf2HmacSha256Raw and block count helper enforce bounds and prevent integer overflow" classname="com.example.CryptoManagerTest" time="0.002"/>
+  <testcase name="encrypted envelope serializes and deserializes cleanly with gson and errors hide secrets" classname="com.example.CryptoManagerTest" time="3.851"/>
+  <testcase name="wrap and unwrap reject invalid aad inputs and empty or malformed dek envelopes before kdf" classname="com.example.CryptoManagerTest" time="1.103"/>
+  <testcase name="concurrent per-call kdf observers remain isolated without cross-thread interference" classname="com.example.CryptoManagerTest" time="9.346"/>
+  <testcase name="aes gcm encrypts and decrypts plain text and json payload" classname="com.example.CryptoManagerTest" time="1.169"/>
+  <testcase name="kdf performance benchmark measures derivation times safely" classname="com.example.CryptoManagerTest" time="3.131"/>
+  <testcase name="encryptAesGcm preserves caller-owned key, plaintext, and aad buffers" classname="com.example.CryptoManagerTest" time="0.002"/>
+  <testcase name="pbkdf2 hmac sha256 matches independent reference vectors and 210k unicode vectors" classname="com.example.CryptoManagerTest" time="9.814"/>
+  <testcase name="aad framing is deterministic, unambiguous, and isolates noteId and purpose" classname="com.example.CryptoManagerTest" time="1.732"/>
+  <testcase name="unwrapDekWithPassword isolates noteId directly and empty payload rejects tampered nonce and aad" classname="com.example.CryptoManagerTest" time="5.122"/>
+  <testcase name="explicit utf8 encoder matches standard utf8 and rejects unpaired utf16 surrogates across apis" classname="com.example.CryptoManagerTest" time="0.92"/>
+  <testcase name="dek wrap and unwrap recovers exact key and rejects wrong password or tampered envelope" classname="com.example.CryptoManagerTest" time="8.427"/>
+  <testcase name="kdf rejects invalid parameters, weak iterations, short salt, and empty password" classname="com.example.CryptoManagerTest" time="0.002"/>
+  <testcase name="unicode passwords across accents, scripts, emojis, and normalization forms behave consistently" classname="com.example.CryptoManagerTest" time="23.608"/>
+  <system-out><![CDATA[PBKDF2WithHmacSHA256 benchmark: 210000 it=772.81 ms | 600000 it=2352.58 ms
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

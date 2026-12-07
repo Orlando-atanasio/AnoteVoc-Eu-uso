@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.NoteMigrationIntegrationTest" tests="21" skipped="0" failures="0" errors="0" timestamp="2026-12-07T23:11:26.646Z" hostname="localhost" time="118.253">
+  <properties/>
+  <testcase name="01_legacy unlock migrates on demand to V1 clears cleartext and registers DEK" classname="com.example.NoteMigrationIntegrationTest" time="12.885"/>
+  <testcase name="04_only unlocked legacy note is migrated while other legacy notes and startup remain untouched" classname="com.example.NoteMigrationIntegrationTest" time="3.394"/>
+  <testcase name="06_transaction rollback preserves legacy entity and leaves zero active session" classname="com.example.NoteMigrationIntegrationTest" time="3.996"/>
+  <testcase name="21_editing metadata on unlocked V1 note preserves encrypted envelope and prevents cleartext DB leak" classname="com.example.NoteMigrationIntegrationTest" time="3.956"/>
+  <testcase name="16_concurrent deleteById before DB transaction aborts migration with NoteNotFound" classname="com.example.NoteMigrationIntegrationTest" time="6.877"/>
+  <testcase name="10_tampered envelope or missing envelope JSON fails safely without leaking plaintext" classname="com.example.NoteMigrationIntegrationTest" time="8.296"/>
+  <testcase name="14_concurrent migration and lockAllNotes preserves migrated envelope without leaving unlocked session" classname="com.example.NoteMigrationIntegrationTest" time="0.143"/>
+  <testcase name="18_viewModel lifecycle close terminates NoteSessionVault and locks unlocked migrated notes" classname="com.example.NoteMigrationIntegrationTest" time="11.399"/>
+  <testcase name="02_incorrect legacy password is rejected without modifying DB or opening vault session" classname="com.example.NoteMigrationIntegrationTest" time="0.082"/>
+  <testcase name="09_second unlock of migrated note uses V1 envelope exclusively and rejects wrong password" classname="com.example.NoteMigrationIntegrationTest" time="9.198"/>
+  <testcase name="13_concurrent unlock and migration on same note serializes cleanly with single envelope" classname="com.example.NoteMigrationIntegrationTest" time="9.58"/>
+  <testcase name="11_copied envelope from another noteId fails AAD verification" classname="com.example.NoteMigrationIntegrationTest" time="5.634"/>
+  <testcase name="15_concurrent migration and permanent purgeNote never resurrects deleted note or leaks session" classname="com.example.NoteMigrationIntegrationTest" time="3.912"/>
+  <testcase name="19_removing lock on migrated V1 note restores content and clears envelope cleanly" classname="com.example.NoteMigrationIntegrationTest" time="8.923"/>
+  <testcase name="08_failure in registerSession after commit keeps valid V1 envelope and allows future unlock" classname="com.example.NoteMigrationIntegrationTest" time="7.614"/>
+  <testcase name="05_full note content checklist tables format spans colors hint and attachments round trip faithfully" classname="com.example.NoteMigrationIntegrationTest" time="3.607"/>
+  <testcase name="20_common unlocked notes remain unaffected and backup barrier + V1 import remain functional" classname="com.example.NoteMigrationIntegrationTest" time="5.812"/>
+  <testcase name="12_unsupported cryptoVersion is rejected cleanly" classname="com.example.NoteMigrationIntegrationTest" time="0.067"/>
+  <testcase name="07_failure before commit preserves legacy entity and registers no session" classname="com.example.NoteMigrationIntegrationTest" time="1.558"/>
+  <testcase name="03_constant time LockUtils verifyPassword handles valid, wrong, uppercase, and malformed hex" classname="com.example.NoteMigrationIntegrationTest" time="0.108"/>
+  <testcase name="17_individual lock, global lock, background, and purge invalidate vault sessions and zero buffers" classname="com.example.NoteMigrationIntegrationTest" time="11.205"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
