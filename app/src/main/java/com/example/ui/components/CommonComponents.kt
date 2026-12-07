@@ -449,7 +449,7 @@ fun PasscodePromptDialog(
     }
 
     val resolvedTitle = when {
-        noteTitle.isNotBlank() -> noteTitle
+        !isProtectedMetadataHidden && noteTitle.isNotBlank() -> noteTitle
         isProtectedMetadataHidden -> "Nota protegida"
         else -> "Nota"
     }
@@ -547,7 +547,7 @@ fun PasscodePromptDialog(
                                 .testTag("passcode_input")
                         )
                     }
-                    if (!hint.isNullOrBlank() && !localError) {
+                    if (!isProtectedMetadataHidden && !hint.isNullOrBlank() && !localError) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Dica: $hint",

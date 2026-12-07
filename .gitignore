@@ -1,0 +1,27 @@
+# Gradle caches and local state
+.gradle/
+**/build/
+build/
+
+# Kotlin & IDE local caches
+.kotlin/
+.cxx/
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Local Android SDK / signing / outputs
+local.properties
+.build-outputs/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+captures/
+.externalNativeBuild/
+.navigation/

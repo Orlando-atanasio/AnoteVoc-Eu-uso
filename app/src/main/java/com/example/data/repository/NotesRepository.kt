@@ -570,6 +570,7 @@ class NotesRepository @VisibleForTesting internal constructor(
                         val committedEntity = try {
                             withContext(Dispatchers.IO) {
                                 db.withTransaction {
+                                    onInsideVerifyAndRemoveBeforeWriteForTest?.invoke(noteId)
                                     val fresh = noteDao.getById(noteId)
                                         ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
                                     if (!fresh.isLocked ||
@@ -579,12 +580,11 @@ class NotesRepository @VisibleForTesting internal constructor(
                                     ) {
                                         throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
                                     }
-                                    onInsideVerifyAndRemoveBeforeWriteForTest?.invoke(noteId)
                                     val unlocked = fresh.copy(
                                         isLocked = false,
                                         lockSalt = null,
                                         lockHash = null,
-                                        passwordHint = null
+                                        passwordHint = fresh.passwordHint
                                     )
                                     noteDao.upsert(unlocked)
                                     unlocked
@@ -622,6 +622,7 @@ class NotesRepository @VisibleForTesting internal constructor(
                         val committedEntity = try {
                             withContext(Dispatchers.IO) {
                                 db.withTransaction {
+                                    onInsideVerifyAndRemoveBeforeWriteForTest?.invoke(noteId)
                                     val fresh = noteDao.getById(noteId)
                                         ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
                                     if (!fresh.isLocked ||
@@ -630,7 +631,6 @@ class NotesRepository @VisibleForTesting internal constructor(
                                     ) {
                                         throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
                                     }
-                                    onInsideVerifyAndRemoveBeforeWriteForTest?.invoke(noteId)
                                     val unlocked = NoteProtectionCoordinator.restoreUnlockedEntityFromPayload(fresh, payload)
                                     noteDao.upsert(unlocked)
                                     unlocked
@@ -903,8 +903,8 @@ class NotesRepository @VisibleForTesting internal constructor(
             .sorted()
         if (candidateIds.isEmpty()) return
         onBatchCandidatesCollectedForTest?.invoke("purgeTrash", candidateIds)
-        val deletedIds = withSortedNoteMutexes(candidateIds) {
-            db.withTransaction {
+        withSortedNoteMutexes(candidateIds) {
+            val deletedIds = db.withTransaction {
                 val removed = mutableListOf<String>()
                 for (id in candidateIds) {
                     val fresh = noteDao.getById(id) ?: continue
@@ -915,8 +915,8 @@ class NotesRepository @VisibleForTesting internal constructor(
                 }
                 removed
             }
+            deletedIds.forEach { invalidateSessionLocked(it) }
         }
-        deletedIds.forEach { invalidateSessionLocked(it) }
     }
 
     suspend fun togglePin(id: String) {

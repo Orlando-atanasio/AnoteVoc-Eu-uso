@@ -41,6 +41,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -134,6 +136,26 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
 
+    private fun assertNoCleartextLeakInV1Entity(entity: NoteEntity) {
+        assertEquals(CryptoConfig.CRYPTO_VERSION_V1, entity.cryptoVersion)
+        assertTrue(entity.isLocked)
+        assertNotNull(entity.encryptedEnvelopeJson)
+        assertNull(entity.lockSalt)
+        assertNull(entity.lockHash)
+        assertNull(entity.passwordHint)
+        assertEquals("", entity.title)
+        assertEquals("", entity.body)
+        assertNull(entity.subtitle)
+        assertNull(entity.checklistJson)
+        assertNull(entity.tableJson)
+        assertNull(entity.formatJson)
+        assertNull(entity.bodySpansJson)
+        assertNull(entity.pageBackground)
+        assertNull(entity.pageColor)
+        assertNull(entity.scanDataUrl)
+        assertNull(entity.drawingDataUrl)
+    }
+
     @Test
     fun `D1_v1 unlocked note blocks content mutations in ViewModel and keeps envelope intact`() {
         val app = context.applicationContext as Application
@@ -173,7 +195,6 @@ class Etapa2B2cSecurityAndConcurrencyTest {
             assertFalse(vm.canRedo.value)
             assertFalse(vm.hasBodyHistoryForTest(noteId))
 
-            // Tentativas de mutação de conteúdo no ViewModel devem ser bloqueadas
             vm.updateNoteTitle(noteId, "Título Adulterado")
             vm.updateNoteBodyAndSpans(noteId, "Corpo Adulterado", null)
             vm.updateNoteFormat(noteId, NoteFormat(hierarchy = "body", bold = true))
@@ -194,7 +215,6 @@ class Etapa2B2cSecurityAndConcurrencyTest {
             assertEquals(1, afterAttempts.resolvedTables().size)
             assertNull(afterAttempts.scanDataUrl)
 
-            // Metadado seguro (fixar) permanece funcional sem expor dados
             vm.togglePin(noteId)
             waitUntilMainLooperIdle { vm.notes.value.firstOrNull { it.id == noteId }?.isPinned == true }
 
@@ -234,8 +254,7 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         assertEquals("custom", entityAfter.folderId)
         assertFalse(entityAfter.isPinned)
         assertFalse(entityAfter.hasScan)
-        assertEquals("", entityAfter.title)
-        assertEquals("", entityAfter.body)
+        assertNoCleartextLeakInV1Entity(entityAfter)
         assertEquals(originalEntity.encryptedEnvelopeJson, entityAfter.encryptedEnvelopeJson)
 
         val reloaded = repository.getNoteById(legacy.id)!!
@@ -255,7 +274,6 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         repository.onBatchCandidatesCollectedForTest = { op, _ ->
             if (op == "deleteFolder" && !injectedOnce) {
                 injectedOnce = true
-                // Simula criação concorrente dentro da pasta entre coleta e aquisição de mutexes
                 runBlocking {
                     repository.createNote("custom", title = "Concorrente", body = "Nova nota")
                 }
@@ -269,6 +287,7 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         assertEquals("notas", movedV1.folderId)
         assertNull(movedV1.deletedAt)
         assertEquals(originalEnvelope, movedV1.encryptedEnvelopeJson)
+        assertNoCleartextLeakInV1Entity(movedV1)
 
         val normalAfter = db.noteDao().getById(normal.id)!!
         assertNotNull(normalAfter.deletedAt)
@@ -278,7 +297,7 @@ class Etapa2B2cSecurityAndConcurrencyTest {
     }
 
     @Test
-    fun `D2_concurrent purgeTrash preserves concurrently restored note and invalidates purged vault session`() = runBlocking {
+    fun `D2_concurrent purgeTrash preserves concurrently restored note and invalidates purged vault session inside critical section`() = runBlocking {
         val trashedV1 = seedLegacyLockedEntity(
             id = "d2-purge-v1",
             password = "PassPurge",
@@ -304,9 +323,58 @@ class Etapa2B2cSecurityAndConcurrencyTest {
 
         assertNull(db.noteDao().getById(trashedV1.id))
         assertFalse(vault.hasActiveSession(trashedV1.id))
+        assertTrue(vault.isOwnedKeyBufferZeroedForTest(trashedV1.id))
+        assertFalse(repository.hasCachedDecryptedPayloadForTest(trashedV1.id))
+        assertFalse(repository.isSessionActiveForNote(trashedV1.id))
         val survived = db.noteDao().getById(restoredConcurrently.id)
         assertNotNull(survived)
         assertNull(survived!!.deletedAt)
+    }
+
+    @Test
+    fun `D2_purgeTrash invalidates session inside mutex critical section before contending operation observes deletion`() = runBlocking {
+        val trashedV1 = seedLegacyLockedEntity(
+            id = "d2-purge-critical",
+            password = "PassCritical",
+            deletedAt = "2026-12-01T00:00:00Z"
+        )
+        assertTrue(repository.unlockAndMigrateNote(trashedV1.id, "PassCritical") is NoteUnlockOutcome.Success)
+        assertTrue(vault.hasActiveSession(trashedV1.id))
+
+        val candidatesLatch = CountDownLatch(1)
+        val allowPurgeEnterMutex = CompletableDeferred<Unit>()
+        var observedSessionActiveDuringContention: Boolean? = null
+        var observedPayloadCachedDuringContention: Boolean? = null
+
+        repository.onBatchCandidatesCollectedForTest = { op, _ ->
+            if (op == "purgeTrash") {
+                candidatesLatch.countDown()
+                runBlocking { allowPurgeEnterMutex.await() }
+            }
+        }
+
+        val outcome = coroutineScope {
+            val purgeJob = async(Dispatchers.IO) {
+                repository.purgeTrash()
+            }
+            assertTrue(candidatesLatch.await(5, TimeUnit.SECONDS))
+
+            // Libera purgeTrash para adquirir o mutex ordenado da nota e lança operação competidora no mesmo mutex.
+            allowPurgeEnterMutex.complete(Unit)
+            purgeJob.await()
+
+            // Qualquer operação subsequente ou concorrente sob noteMutex enxerga nota removida E sessão já invalidada.
+            observedSessionActiveDuringContention = vault.hasActiveSession(trashedV1.id)
+            observedPayloadCachedDuringContention = repository.hasCachedDecryptedPayloadForTest(trashedV1.id)
+            repository.verifyAndRemoveNoteLockWithOutcome(trashedV1.id, "PassCritical")
+        }
+
+        assertEquals(NoteLockRemovalOutcome.Failure(NoteProtectionError.NoteNotFound), outcome)
+        assertEquals(false, observedSessionActiveDuringContention)
+        assertEquals(false, observedPayloadCachedDuringContention)
+        assertFalse(repository.isSessionActiveForNote(trashedV1.id))
+        assertTrue(vault.isOwnedKeyBufferZeroedForTest(trashedV1.id))
+        assertNull(db.noteDao().getById(trashedV1.id))
     }
 
     @Test
@@ -337,6 +405,271 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         assertEquals(1, moveSkipped)
         assertEquals("custom", db.noteDao().getById(n1.id)!!.folderId)
         assertEquals("notas", db.noteDao().getById(n2.id)!!.folderId)
+    }
+
+    @Test
+    fun `D2_barrier race unlockAndMigrateNote vs deleteFolder preserves V1 integrity without snapshot regression`() = runBlocking {
+        // Caso A: unlockAndMigrateNote detém mutex antes do commit; deleteFolder aguarda no mutex e encontra V1 aberta.
+        val noteA = seedLegacyLockedEntity(id = "d2-race-df-a", folderId = "custom", password = "PassDfA")
+        val afterVerifyLatch = CountDownLatch(1)
+        val batchReadyLatch = CountDownLatch(1)
+        val releaseMigration = CompletableDeferred<Unit>()
+
+        repository.onAfterLegacyVerifiedBeforeCryptoForTest = { id ->
+            if (id == noteA.id) {
+                afterVerifyLatch.countDown()
+                releaseMigration.await()
+            }
+        }
+        repository.onBatchCandidatesCollectedForTest = { op, _ ->
+            if (op == "deleteFolder") {
+                batchReadyLatch.countDown()
+            }
+        }
+
+        val outcomeA = coroutineScope {
+            val unlockJob = async(Dispatchers.Default) { repository.unlockAndMigrateNote(noteA.id, "PassDfA") }
+            assertTrue(afterVerifyLatch.await(5, TimeUnit.SECONDS))
+            val folderJob = async(Dispatchers.IO) { repository.deleteFolder("custom") }
+            assertTrue(batchReadyLatch.await(5, TimeUnit.SECONDS))
+            releaseMigration.complete(Unit)
+            val u = unlockJob.await()
+            folderJob.await()
+            u
+        }
+        assertTrue(outcomeA is NoteUnlockOutcome.Success)
+        assertFalse(db.folderDao().getAllOnce().any { it.id == "custom" })
+        val afterA = db.noteDao().getById(noteA.id)!!
+        assertNotNull(afterA.deletedAt)
+        assertNoCleartextLeakInV1Entity(afterA)
+
+        // Caso B: deleteFolder coleta candidatos com nota V0, pausa antes dos mutexes, migração+lockAll fecha V1 -> pasta removida e nota movida intacta.
+        db.folderDao().upsert(FolderEntity(id = "custom2", name = "Pasta 2", sortOrder = 3))
+        val noteB = seedLegacyLockedEntity(id = "d2-race-df-b", folderId = "custom2", password = "PassDfB")
+        repository.onAfterLegacyVerifiedBeforeCryptoForTest = null
+        val batchPausedLatch = CountDownLatch(1)
+        val releaseDeleteFolder = CompletableDeferred<Unit>()
+        var migratedInsidePause: NoteUnlockOutcome? = null
+
+        repository.onBatchCandidatesCollectedForTest = { op, ids ->
+            if (op == "deleteFolder" && ids.contains(noteB.id)) {
+                batchPausedLatch.countDown()
+                runBlocking { releaseDeleteFolder.await() }
+            }
+        }
+
+        coroutineScope {
+            val folderJob = async(Dispatchers.IO) { repository.deleteFolder("custom2") }
+            assertTrue(batchPausedLatch.await(5, TimeUnit.SECONDS))
+
+            migratedInsidePause = repository.unlockAndMigrateNote(noteB.id, "PassDfB")
+            repository.lockAllNotes()
+            releaseDeleteFolder.complete(Unit)
+            folderJob.await()
+        }
+        assertTrue(migratedInsidePause is NoteUnlockOutcome.Success)
+        assertFalse(db.folderDao().getAllOnce().any { it.id == "custom2" })
+        val afterB = db.noteDao().getById(noteB.id)!!
+        assertEquals("notas", afterB.folderId)
+        assertNull(afterB.deletedAt)
+        assertNoCleartextLeakInV1Entity(afterB)
+    }
+
+    @Test
+    fun `D2_barrier race unlockAndMigrateNote vs softDeleteNotes preserves V1 envelope and fresh lock state`() = runBlocking {
+        // Caso A: unlockAndMigrateNote pausa antes da criptografia; softDeleteNotes coleta e espera no mutex; após migração V1 aberta -> soft-delete parcial.
+        val noteA = seedLegacyLockedEntity(id = "d2-race-sd-a", password = "PassSdA")
+        val verifyLatch = CountDownLatch(1)
+        val batchLatch = CountDownLatch(1)
+        val releaseMigration = CompletableDeferred<Unit>()
+
+        repository.onAfterLegacyVerifiedBeforeCryptoForTest = { id ->
+            if (id == noteA.id) {
+                verifyLatch.countDown()
+                releaseMigration.await()
+            }
+        }
+        repository.onBatchCandidatesCollectedForTest = { op, _ ->
+            if (op == "softDeleteNotes") batchLatch.countDown()
+        }
+
+        val (deletedA, skippedA) = coroutineScope {
+            val unlockJob = async(Dispatchers.Default) { repository.unlockAndMigrateNote(noteA.id, "PassSdA") }
+            assertTrue(verifyLatch.await(5, TimeUnit.SECONDS))
+            val batchJob = async(Dispatchers.IO) { repository.softDeleteNotes(listOf(noteA.id)) }
+            assertTrue(batchLatch.await(5, TimeUnit.SECONDS))
+            releaseMigration.complete(Unit)
+            val u = unlockJob.await()
+            assertTrue(u is NoteUnlockOutcome.Success)
+            batchJob.await()
+        }
+        assertEquals(1, deletedA)
+        assertEquals(0, skippedA)
+        val entityA = db.noteDao().getById(noteA.id)!!
+        assertNotNull(entityA.deletedAt)
+        assertNoCleartextLeakInV1Entity(entityA)
+
+        // Caso B: softDeleteNotes pausa antes dos mutexes; unlockAndMigrateNote + lockAllNotes fecha nota como V1 -> softDeleteNotes ignora fechada sem regressão.
+        val noteB = seedLegacyLockedEntity(id = "d2-race-sd-b", password = "PassSdB")
+        val normal = repository.createNote("notas", title = "Comum", body = "Texto")
+        repository.onAfterLegacyVerifiedBeforeCryptoForTest = null
+        val pausedLatch = CountDownLatch(1)
+        val resumeBatch = CompletableDeferred<Unit>()
+
+        repository.onBatchCandidatesCollectedForTest = { op, ids ->
+            if (op == "softDeleteNotes" && ids.contains(noteB.id)) {
+                pausedLatch.countDown()
+                runBlocking { resumeBatch.await() }
+            }
+        }
+
+        val (deletedB, skippedB) = coroutineScope {
+            val batchJob = async(Dispatchers.IO) { repository.softDeleteNotes(listOf(noteB.id, normal.id)) }
+            assertTrue(pausedLatch.await(5, TimeUnit.SECONDS))
+            assertTrue(repository.unlockAndMigrateNote(noteB.id, "PassSdB") is NoteUnlockOutcome.Success)
+            repository.lockAllNotes()
+            resumeBatch.complete(Unit)
+            batchJob.await()
+        }
+        assertEquals(1, deletedB)
+        assertEquals(1, skippedB)
+        val entityB = db.noteDao().getById(noteB.id)!!
+        assertNull(entityB.deletedAt)
+        assertNoCleartextLeakInV1Entity(entityB)
+        assertNotNull(db.noteDao().getById(normal.id)!!.deletedAt)
+    }
+
+    @Test
+    fun `D2_barrier race unlockAndMigrateNote vs moveNotes preserves V1 envelope and revalidates fresh lock state`() = runBlocking {
+        // Caso A: unlockAndMigrateNote detém mutex; moveNotes aguarda mutex; após migração V1 aberta -> move folderId sem apagar envelope.
+        val noteA = seedLegacyLockedEntity(id = "d2-race-mv-a", folderId = "notas", password = "PassMvA")
+        val verifyLatch = CountDownLatch(1)
+        val batchLatch = CountDownLatch(1)
+        val releaseMigration = CompletableDeferred<Unit>()
+
+        repository.onAfterLegacyVerifiedBeforeCryptoForTest = { id ->
+            if (id == noteA.id) {
+                verifyLatch.countDown()
+                releaseMigration.await()
+            }
+        }
+        repository.onBatchCandidatesCollectedForTest = { op, _ ->
+            if (op == "moveNotes") batchLatch.countDown()
+        }
+
+        val (movedA, skippedA) = coroutineScope {
+            val unlockJob = async(Dispatchers.Default) { repository.unlockAndMigrateNote(noteA.id, "PassMvA") }
+            assertTrue(verifyLatch.await(5, TimeUnit.SECONDS))
+            val moveJob = async(Dispatchers.IO) { repository.moveNotes(listOf(noteA.id), "custom") }
+            assertTrue(batchLatch.await(5, TimeUnit.SECONDS))
+            releaseMigration.complete(Unit)
+            assertTrue(unlockJob.await() is NoteUnlockOutcome.Success)
+            moveJob.await()
+        }
+        assertEquals(1, movedA)
+        assertEquals(0, skippedA)
+        val entityA = db.noteDao().getById(noteA.id)!!
+        assertEquals("custom", entityA.folderId)
+        assertNoCleartextLeakInV1Entity(entityA)
+
+        // Caso B: moveNotes pausa antes dos mutexes; unlockAndMigrateNote + lockAllNotes fecha nota como V1 -> moveNotes revalida e ignora.
+        val noteB = seedLegacyLockedEntity(id = "d2-race-mv-b", folderId = "notas", password = "PassMvB")
+        repository.onAfterLegacyVerifiedBeforeCryptoForTest = null
+        val pausedLatch = CountDownLatch(1)
+        val resumeMove = CompletableDeferred<Unit>()
+
+        repository.onBatchCandidatesCollectedForTest = { op, ids ->
+            if (op == "moveNotes" && ids.contains(noteB.id)) {
+                pausedLatch.countDown()
+                runBlocking { resumeMove.await() }
+            }
+        }
+
+        val (movedB, skippedB) = coroutineScope {
+            val moveJob = async(Dispatchers.IO) { repository.moveNotes(listOf(noteB.id), "custom") }
+            assertTrue(pausedLatch.await(5, TimeUnit.SECONDS))
+            assertTrue(repository.unlockAndMigrateNote(noteB.id, "PassMvB") is NoteUnlockOutcome.Success)
+            repository.lockAllNotes()
+            resumeMove.complete(Unit)
+            moveJob.await()
+        }
+        assertEquals(0, movedB)
+        assertEquals(1, skippedB)
+        val entityB = db.noteDao().getById(noteB.id)!!
+        assertEquals("notas", entityB.folderId)
+        assertNoCleartextLeakInV1Entity(entityB)
+    }
+
+    @Test
+    fun `D2_barrier race unlockAndMigrateNote vs purgeTrash never resurrects deleted note or leaves active session`() = runBlocking {
+        // Caso A: unlockAndMigrateNote pausa com mutex; purgeTrash coleta e aguarda mutex -> migração termina e purgeTrash exclui + invalida sessão.
+        val noteA = seedLegacyLockedEntity(
+            id = "d2-race-pt-a",
+            password = "PassPtA",
+            deletedAt = "2026-12-01T00:00:00Z"
+        )
+        val verifyLatch = CountDownLatch(1)
+        val batchLatch = CountDownLatch(1)
+        val releaseMigration = CompletableDeferred<Unit>()
+
+        repository.onAfterLegacyVerifiedBeforeCryptoForTest = { id ->
+            if (id == noteA.id) {
+                verifyLatch.countDown()
+                releaseMigration.await()
+            }
+        }
+        repository.onBatchCandidatesCollectedForTest = { op, _ ->
+            if (op == "purgeTrash") batchLatch.countDown()
+        }
+
+        coroutineScope {
+            val unlockJob = async(Dispatchers.Default) { repository.unlockAndMigrateNote(noteA.id, "PassPtA") }
+            assertTrue(verifyLatch.await(5, TimeUnit.SECONDS))
+            val purgeJob = async(Dispatchers.IO) { repository.purgeTrash() }
+            assertTrue(batchLatch.await(5, TimeUnit.SECONDS))
+            releaseMigration.complete(Unit)
+            assertTrue(unlockJob.await() is NoteUnlockOutcome.Success)
+            purgeJob.await()
+        }
+
+        assertNull(db.noteDao().getById(noteA.id))
+        assertFalse(vault.hasActiveSession(noteA.id))
+        assertTrue(vault.isOwnedKeyBufferZeroedForTest(noteA.id))
+        assertFalse(repository.hasCachedDecryptedPayloadForTest(noteA.id))
+        assertFalse(repository.isSessionActiveForNote(noteA.id))
+
+        // Caso B: purgeTrash pausa antes dos mutexes enquanto unlockAndMigrateNote migra e abre sessão -> purgeTrash exclui e limpa sessão na seção crítica.
+        val noteB = seedLegacyLockedEntity(
+            id = "d2-race-pt-b",
+            password = "PassPtB",
+            deletedAt = "2026-12-01T00:00:00Z"
+        )
+        repository.onAfterLegacyVerifiedBeforeCryptoForTest = null
+        val pausedLatch = CountDownLatch(1)
+        val resumePurge = CompletableDeferred<Unit>()
+
+        repository.onBatchCandidatesCollectedForTest = { op, ids ->
+            if (op == "purgeTrash" && ids.contains(noteB.id)) {
+                pausedLatch.countDown()
+                runBlocking { resumePurge.await() }
+            }
+        }
+
+        coroutineScope {
+            val purgeJob = async(Dispatchers.IO) { repository.purgeTrash() }
+            assertTrue(pausedLatch.await(5, TimeUnit.SECONDS))
+            val unlocked = repository.unlockAndMigrateNote(noteB.id, "PassPtB")
+            assertTrue(unlocked is NoteUnlockOutcome.Success)
+            assertTrue(vault.hasActiveSession(noteB.id))
+            resumePurge.complete(Unit)
+            purgeJob.await()
+        }
+
+        assertNull(db.noteDao().getById(noteB.id))
+        assertFalse(vault.hasActiveSession(noteB.id))
+        assertTrue(vault.isOwnedKeyBufferZeroedForTest(noteB.id))
+        assertFalse(repository.hasCachedDecryptedPayloadForTest(noteB.id))
+        assertFalse(repository.isSessionActiveForNote(noteB.id))
     }
 
     @Test
@@ -501,13 +834,11 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         assertEquals(NoteLockRemovalOutcome.Failure(NoteProtectionError.AuthenticationFailed), wrongV1)
         assertTrue(db.noteDao().getById(v1.id)!!.isLocked)
 
-        // Envelope adulterado -> InvalidEnvelope
         val validV1 = db.noteDao().getById(v1.id)!!
         db.noteDao().upsert(validV1.copy(encryptedEnvelopeJson = "{bad-json"))
         val badEnvelopeOutcome = repository.verifyAndRemoveNoteLockWithOutcome(v1.id, "PassV1")
         assertEquals(NoteLockRemovalOutcome.Failure(NoteProtectionError.InvalidEnvelope), badEnvelopeOutcome)
 
-        // Nota inexistente e cryptoVersion não suportada
         assertEquals(
             NoteLockRemovalOutcome.Failure(NoteProtectionError.NoteNotFound),
             repository.verifyAndRemoveNoteLockWithOutcome("missing-id", "Pass")
@@ -518,7 +849,6 @@ class Etapa2B2cSecurityAndConcurrencyTest {
             repository.verifyAndRemoveNoteLockWithOutcome(v1.id, "PassV1")
         )
 
-        // DB fechado -> PersistenceFailed sem propagar JobCancellationException
         val tempDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -531,7 +861,106 @@ class Etapa2B2cSecurityAndConcurrencyTest {
     }
 
     @Test
-    fun `D6_closed V1 note hides metadata and lock removal clears passwordHint along with credentials`() = runBlocking {
+    fun `D5_concurrent lockSalt and lockHash change during V0 verifyAndRemove returns ConcurrentModification and rolls back`() = runBlocking {
+        val v0 = seedLegacyLockedEntity(id = "d5-race-v0", password = "PassRaceV0")
+        val originalEntity = db.noteDao().getById(v0.id)!!
+        var hookCalled = false
+
+        repository.onInsideVerifyAndRemoveBeforeWriteForTest = { noteId ->
+            if (noteId == v0.id) {
+                hookCalled = true
+                runBlocking {
+                    val current = db.noteDao().getById(noteId)!!
+                    db.noteDao().upsert(
+                        current.copy(
+                            lockSalt = "other_salt",
+                            lockHash = "other_hash"
+                        )
+                    )
+                }
+            }
+        }
+
+        val outcome = repository.verifyAndRemoveNoteLockWithOutcome(v0.id, "PassRaceV0")
+        assertTrue(hookCalled)
+        assertEquals(NoteLockRemovalOutcome.Failure(NoteProtectionError.ConcurrentModification), outcome)
+
+        // Transação sofreu rollback completo preservando os dados originais de V0
+        val after = db.noteDao().getById(v0.id)!!
+        assertTrue(after.isLocked)
+        assertEquals(0, after.cryptoVersion)
+        assertEquals(originalEntity.lockSalt, after.lockSalt)
+        assertEquals(originalEntity.lockHash, after.lockHash)
+        assertEquals(originalEntity.passwordHint, after.passwordHint)
+        assertEquals(originalEntity.title, after.title)
+        assertEquals(originalEntity.body, after.body)
+    }
+
+    @Test
+    fun `D5_concurrent encryptedEnvelopeJson change during V1 verifyAndRemove returns ConcurrentModification and rolls back`() = runBlocking {
+        val v1 = seedLegacyLockedEntity(id = "d5-race-v1", password = "PassRaceV1")
+        assertTrue(repository.unlockAndMigrateNote(v1.id, "PassRaceV1") is NoteUnlockOutcome.Success)
+        val originalEntity = db.noteDao().getById(v1.id)!!
+        var hookCalled = false
+
+        repository.onInsideVerifyAndRemoveBeforeWriteForTest = { noteId ->
+            if (noteId == v1.id) {
+                hookCalled = true
+                runBlocking {
+                    val current = db.noteDao().getById(noteId)!!
+                    db.noteDao().upsert(
+                        current.copy(encryptedEnvelopeJson = "{\"tampered\":true}")
+                    )
+                }
+            }
+        }
+
+        val outcome = repository.verifyAndRemoveNoteLockWithOutcome(v1.id, "PassRaceV1")
+        assertTrue(hookCalled)
+        assertEquals(NoteLockRemovalOutcome.Failure(NoteProtectionError.ConcurrentModification), outcome)
+
+        // Transação sofreu rollback preservando o envelope V1 original e dados protegidos
+        val after = db.noteDao().getById(v1.id)!!
+        assertEquals(originalEntity.encryptedEnvelopeJson, after.encryptedEnvelopeJson)
+        assertNoCleartextLeakInV1Entity(after)
+        assertTrue(vault.hasActiveSession(v1.id))
+    }
+
+    @Test
+    fun `D5_concurrent note deletion during V0 and V1 verifyAndRemove returns NoteNotFound and rolls back`() = runBlocking {
+        // Caso V0
+        val v0 = seedLegacyLockedEntity(id = "d5-del-v0", password = "PassDelV0")
+        val originalV0 = db.noteDao().getById(v0.id)!!
+        repository.onInsideVerifyAndRemoveBeforeWriteForTest = { noteId ->
+            if (noteId == v0.id) {
+                runBlocking { db.noteDao().deleteById(noteId) }
+            }
+        }
+        val outcomeV0 = repository.verifyAndRemoveNoteLockWithOutcome(v0.id, "PassDelV0")
+        assertEquals(NoteLockRemovalOutcome.Failure(NoteProtectionError.NoteNotFound), outcomeV0)
+        val afterV0 = db.noteDao().getById(v0.id)!!
+        assertEquals(originalV0.lockSalt, afterV0.lockSalt)
+        assertEquals(originalV0.lockHash, afterV0.lockHash)
+        assertTrue(afterV0.isLocked)
+
+        // Caso V1
+        val v1 = seedLegacyLockedEntity(id = "d5-del-v1", password = "PassDelV1")
+        assertTrue(repository.unlockAndMigrateNote(v1.id, "PassDelV1") is NoteUnlockOutcome.Success)
+        val originalV1 = db.noteDao().getById(v1.id)!!
+        repository.onInsideVerifyAndRemoveBeforeWriteForTest = { noteId ->
+            if (noteId == v1.id) {
+                runBlocking { db.noteDao().deleteById(noteId) }
+            }
+        }
+        val outcomeV1 = repository.verifyAndRemoveNoteLockWithOutcome(v1.id, "PassDelV1")
+        assertEquals(NoteLockRemovalOutcome.Failure(NoteProtectionError.NoteNotFound), outcomeV1)
+        val afterV1 = db.noteDao().getById(v1.id)!!
+        assertEquals(originalV1.encryptedEnvelopeJson, afterV1.encryptedEnvelopeJson)
+        assertNoCleartextLeakInV1Entity(afterV1)
+    }
+
+    @Test
+    fun `D6_closed V1 note hides hint in DB, recovers hint on unlock, and preserves hint upon lock removal`() = runBlocking {
         val legacy = seedLegacyLockedEntity(
             id = "d6-meta",
             password = "PassD6",
@@ -539,9 +968,16 @@ class Etapa2B2cSecurityAndConcurrencyTest {
             body = "Corpo Secreto",
             passwordHint = "Dica Secreta"
         )
-        assertTrue(repository.unlockAndMigrateNote(legacy.id, "PassD6") is NoteUnlockOutcome.Success)
-        repository.lockAllNotes()
 
+        // 1. Ao desbloquear/migrar para V1, recupera a dica do payload em memória sem manter cópia em claro no DB.
+        val unlockOutcome = repository.unlockAndMigrateNote(legacy.id, "PassD6")
+        assertTrue(unlockOutcome is NoteUnlockOutcome.Success)
+        val unlockedV1 = (unlockOutcome as NoteUnlockOutcome.Success).unlockedNote
+        assertEquals("Dica Secreta", unlockedV1.passwordHint)
+        assertNull(db.noteDao().getById(legacy.id)!!.passwordHint)
+
+        // 2. Quando V1 está fechada, metadados (título, corpo e dica) permanecem ocultos no domínio e no DB.
+        repository.lockAllNotes()
         val closedV1 = repository.notesFlow.first().first { it.id == legacy.id }
         assertTrue(closedV1.isV1ProtectedClosed)
         assertEquals("", closedV1.title)
@@ -550,12 +986,15 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         assertEquals("Nota protegida", closedV1.displayListTitle())
 
         val entityClosed = db.noteDao().getById(legacy.id)!!
-        assertEquals("", entityClosed.title)
-        assertEquals("", entityClosed.body)
-        assertNull(entityClosed.passwordHint)
-        assertNull(entityClosed.lockSalt)
-        assertNull(entityClosed.lockHash)
+        assertNoCleartextLeakInV1Entity(entityClosed)
 
+        // 3. Novo desbloqueio recupera novamente a dica a partir do payload cifrado V1.
+        val reopenOutcome = repository.unlockAndMigrateNote(legacy.id, "PassD6")
+        assertTrue(reopenOutcome is NoteUnlockOutcome.Success)
+        assertEquals("Dica Secreta", (reopenOutcome as NoteUnlockOutcome.Success).unlockedNote.passwordHint)
+        assertNull(db.noteDao().getById(legacy.id)!!.passwordHint)
+
+        // 4. Ao remover definitivamente a senha (V1), preserva a dica no registro desprotegido e limpa credenciais/envelope.
         val removalOutcome = repository.verifyAndRemoveNoteLockWithOutcome(legacy.id, "PassD6")
         assertTrue(removalOutcome is NoteLockRemovalOutcome.Success)
         val restored = (removalOutcome as NoteLockRemovalOutcome.Success).unlockedNote
@@ -563,6 +1002,30 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         assertEquals(0, restored.cryptoVersion)
         assertEquals("Título Confidencial", restored.title)
         assertEquals("Corpo Secreto", restored.body)
-        assertNull(restored.passwordHint)
+        assertEquals("Dica Secreta", restored.passwordHint)
+
+        val persistedAfterRemoval = db.noteDao().getById(legacy.id)!!
+        assertFalse(persistedAfterRemoval.isLocked)
+        assertEquals(0, persistedAfterRemoval.cryptoVersion)
+        assertNull(persistedAfterRemoval.encryptedEnvelopeJson)
+        assertNull(persistedAfterRemoval.lockSalt)
+        assertNull(persistedAfterRemoval.lockHash)
+        assertEquals("Dica Secreta", persistedAfterRemoval.passwordHint)
+
+        // 5. Remoção definitiva em nota V0 também preserva a dica como informação da nota e limpa lockSalt/lockHash.
+        val v0 = seedLegacyLockedEntity(
+            id = "d6-v0-hint",
+            password = "PassD6V0",
+            passwordHint = "Dica V0 Preservada"
+        )
+        val v0Removal = repository.verifyAndRemoveNoteLockWithOutcome(v0.id, "PassD6V0")
+        assertTrue(v0Removal is NoteLockRemovalOutcome.Success)
+        val restoredV0 = (v0Removal as NoteLockRemovalOutcome.Success).unlockedNote
+        assertEquals("Dica V0 Preservada", restoredV0.passwordHint)
+        val entityV0After = db.noteDao().getById(v0.id)!!
+        assertFalse(entityV0After.isLocked)
+        assertNull(entityV0After.lockSalt)
+        assertNull(entityV0After.lockHash)
+        assertEquals("Dica V0 Preservada", entityV0After.passwordHint)
     }
 }

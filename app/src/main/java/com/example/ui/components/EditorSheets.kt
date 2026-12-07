@@ -142,7 +142,9 @@ fun TableEditorCard(
                                                 color = AnoteColors.TextPrimary
                                             ),
                                             cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("table_header_input${suffix}_$colIndex")
                                         )
                                     }
                                 }
@@ -181,7 +183,9 @@ fun TableEditorCard(
                                                 readOnly = !enabled,
                                                 textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),
                                                 cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("table_cell_input${suffix}_${rowIndex}_${colIndex}")
                                             )
                                         }
                                     }

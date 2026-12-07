@@ -1031,6 +1031,7 @@ fun NoteEditorScreen(
                                                 openScannerWithPermission()
                                             }
                                             .padding(vertical = 4.dp)
+                                            .testTag("editor_menu_scan")
                                     ) {
                                         Icon(
                                             Icons.Filled.DocumentScanner,

@@ -4,7 +4,11 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -53,8 +57,12 @@ class Etapa2B2cUiPolicyTest {
     fun `d1_v1ReadOnlyEditor_showsStickyBanner_disablesWriteControls_andAllowsSafeActions`() {
         var titleUpdated = false
         var bodyUpdated = false
+        var formatUpdated = false
+        var pageBgUpdated = false
+        var pageColorUpdated = false
         var checklistUpdated = false
         var tableUpdated = false
+        var scanUpdated = false
         var pinToggled = false
         var movedTarget: String? = null
 
@@ -71,12 +79,12 @@ class Etapa2B2cUiPolicyTest {
                     onBack = {},
                     onUpdateTitle = { titleUpdated = true },
                     onUpdateBodyAndSpans = { _, _, _, _, _ -> bodyUpdated = true },
-                    onUpdateFormat = {},
-                    onUpdatePageBackground = {},
-                    onUpdatePageColor = {},
+                    onUpdateFormat = { formatUpdated = true },
+                    onUpdatePageBackground = { pageBgUpdated = true },
+                    onUpdatePageColor = { pageColorUpdated = true },
                     onUpdateChecklist = { _, _ -> checklistUpdated = true },
                     onUpdateTable = { _, _, _, _ -> tableUpdated = true },
-                    onAttachScan = {},
+                    onAttachScan = { scanUpdated = true },
                     onTogglePin = { pinToggled = true },
                     onLockNoteWithPassword = { _, _ -> },
                     onVerifyAndRemoveLock = { false },
@@ -90,43 +98,90 @@ class Etapa2B2cUiPolicyTest {
             }
         }
 
+        composeRule.waitForIdle()
+
+        // Banner fixo de somente leitura visível
         composeRule.onNodeWithTag("editor_v1_readonly_banner").assertIsDisplayed()
         composeRule.onNodeWithText("Modo somente leitura — conteúdo protegido nesta versão para evitar perda de alterações.")
             .assertIsDisplayed()
 
-        // Campos de título, corpo e checklist são readOnly
+        // Campos de título, corpo, checklist e células da tabela preservam conteúdo e são readOnly
         val notEditable = SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, false)
-        composeRule.onNodeWithTag("editor_title_input").assert(notEditable)
-        composeRule.onNodeWithTag("editor_body_input").assert(notEditable)
-        composeRule.onNodeWithTag("checklist_item_input_0").assert(notEditable)
+        composeRule.onNodeWithTag("editor_title_input")
+            .assert(notEditable)
+            .assertTextEquals("Contrato V1")
+        composeRule.onNodeWithTag("editor_body_input")
+            .assert(notEditable)
+            .assertTextEquals("Conteúdo protegido V1")
+        composeRule.onNodeWithTag("checklist_item_input_0")
+            .assert(notEditable)
+            .assertTextEquals("Conferir cláusula")
+        composeRule.onNodeWithTag("checklist_checkbox_0").assertIsNotEnabled()
 
-        // Botões mutáveis de tabela estão ausentes
+        composeRule.onNodeWithTag("table_header_input_0")
+            .assert(notEditable)
+            .assertTextEquals("Item")
+        composeRule.onNodeWithTag("table_header_input_1")
+            .assert(notEditable)
+            .assertTextEquals("Valor")
+        composeRule.onNodeWithTag("table_cell_input_0_0")
+            .assert(notEditable)
+            .assertTextEquals("A")
+        composeRule.onNodeWithTag("table_cell_input_0_1")
+            .assert(notEditable)
+            .assertTextEquals("10")
+
+        // Controles mutáveis de tabela não são renderizados em V1 somente leitura
         composeRule.onNodeWithTag("table_add_row").assertDoesNotExist()
         composeRule.onNodeWithTag("table_add_col").assertDoesNotExist()
         composeRule.onNodeWithTag("table_remove").assertDoesNotExist()
 
-        // Controles da barra inferior bloqueados
-        composeRule.onNodeWithTag("toolbar_bold_button").performClick()
-        composeRule.onNodeWithTag("toolbar_table_button").performClick()
-        composeRule.onNodeWithTag("toolbar_checklist_button").performClick()
-        composeRule.onNodeWithTag("toolbar_color_button").performClick()
-        composeRule.waitForIdle()
+        // Undo/Redo desabilitados mesmo quando canUndo/canRedo = true
+        composeRule.onNodeWithTag("editor_undo_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("editor_redo_button").assertIsNotEnabled()
+
+        // Todos os controles de escrita da barra expandida estão desabilitados (sem clicar neles)
+        composeRule.onNodeWithTag("toolbar_bold_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("toolbar_italic_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("toolbar_underline_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("toolbar_strikethrough_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("toolbar_text_color_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("toolbar_highlighter_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("toolbar_table_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("toolbar_checklist_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("toolbar_color_button").assertIsNotEnabled()
+
+        // Bandejas de cor/papel não estão abertas
+        composeRule.onNodeWithTag("text_color_tray").assertDoesNotExist()
+        composeRule.onNodeWithTag("highlighter_color_tray").assertDoesNotExist()
         composeRule.onNodeWithTag("page_paper_sheet_title").assertDoesNotExist()
 
-        // Tamanho de fonte (sessão apenas) permanece acessível
-        composeRule.onNodeWithTag("toolbar_font_size_button").performClick()
+        // Controles seguros (tamanho de fonte local, recolher barra, voltar, compartilhar, menu, OK) seguem habilitados
+        composeRule.onNodeWithTag("toolbar_font_size_button").assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("toolbar_collapse_button").assertIsEnabled().performClick()
         composeRule.waitForIdle()
 
-        // Ações seguras do menu (Fixar e Mover) permanecem funcionais
-        composeRule.onNodeWithTag("editor_more_button").performClick()
+        // Na barra recolhida, ações de escrita continuam desabilitadas e "Criar nova nota" segue habilitado
+        composeRule.onNodeWithContentDescription("Inserir checklist").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Abrir câmera").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Papéis da nota").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Criar nova nota").assertIsEnabled()
+
+        composeRule.onNodeWithTag("toolbar_expand_button").assertIsEnabled().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Fixar").performClick()
+
+        // No menu de opções, Escanear e Linhas estão desabilitados; Fixar e Mover Nota seguem funcionais
+        composeRule.onNodeWithTag("editor_more_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_menu_scan").assertIsNotEnabled()
+        composeRule.onNodeWithText("Linhas").assertIsNotEnabled()
+        composeRule.onNodeWithText("Fixar").assertIsEnabled().performClick()
         composeRule.waitForIdle()
         assertTrue(pinToggled)
 
         composeRule.onNodeWithTag("editor_more_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Mover Nota").performClick()
+        composeRule.onNodeWithText("Mover Nota").assertIsEnabled().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Arquivadas").performClick()
         composeRule.waitForIdle()
@@ -134,8 +189,12 @@ class Etapa2B2cUiPolicyTest {
 
         assertFalse(titleUpdated)
         assertFalse(bodyUpdated)
+        assertFalse(formatUpdated)
+        assertFalse(pageBgUpdated)
+        assertFalse(pageColorUpdated)
         assertFalse(checklistUpdated)
         assertFalse(tableUpdated)
+        assertFalse(scanUpdated)
     }
 
     @Test
@@ -177,11 +236,12 @@ class Etapa2B2cUiPolicyTest {
 
         composeRule.onNodeWithTag("editor_more_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Bloqueada").performClick()
+        composeRule.onNodeWithText("Bloqueada").assertIsEnabled().performClick()
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("passcode_unlock_button").assertIsNotEnabled()
         composeRule.onNodeWithTag("passcode_input").performTextInput("senha-errada")
-        composeRule.onNodeWithTag("passcode_unlock_button").performClick()
+        composeRule.onNodeWithTag("passcode_unlock_button").assertIsEnabled().performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText(NoteProtectionError.AuthenticationFailed.userMessage)
@@ -208,8 +268,8 @@ class Etapa2B2cUiPolicyTest {
         composeRule.setContent {
             AnoteVoceTheme(darkTheme = false) {
                 PasscodePromptDialog(
-                    noteTitle = closedV1.title,
-                    hint = null,
+                    noteTitle = "Título vazado acidentalmente",
+                    hint = "Dica vazada acidentalmente",
                     hasError = false,
                     isProtectedMetadataHidden = closedV1.isV1ProtectedClosed,
                     onDismiss = {},
@@ -218,10 +278,12 @@ class Etapa2B2cUiPolicyTest {
             }
         }
 
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Nota protegida").assertIsDisplayed()
         composeRule.onNodeWithTag("passcode_subtitle").assertIsDisplayed()
         composeRule.onNodeWithText("Esta nota está protegida com senha. O título e a dica ficam ocultos até o desbloqueio.")
             .assertIsDisplayed()
+        composeRule.onNodeWithText("Título vazado acidentalmente").assertDoesNotExist()
         composeRule.onNodeWithText("Dica:", substring = true).assertDoesNotExist()
     }
 }

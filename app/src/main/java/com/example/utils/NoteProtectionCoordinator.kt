@@ -378,8 +378,8 @@ object NoteProtectionCoordinator {
 
     /**
      * Restaura a entidade desbloqueada com os dados decifrados do envelope V1.
-     * Política D6: preserva integralmente conteúdo e título da nota e limpa `passwordHint` junto ao
-     * material de bloqueio (`lockSalt`/`lockHash`), mantendo consistência com o desbloqueio definitivo V0.
+     * Política D6: preserva integralmente conteúdo, título e `passwordHint` como informação da nota
+     * após a remoção definitiva da senha, removendo apenas credenciais e envelope cifrado.
      */
     fun restoreUnlockedEntityFromPayload(
         fresh: NoteEntity,
@@ -390,7 +390,7 @@ object NoteProtectionCoordinator {
         isLocked = false,
         lockSalt = null,
         lockHash = null,
-        passwordHint = null,
+        passwordHint = payload.passwordHint,
         checklistJson = payload.checklistJson,
         tableJson = payload.tableJson,
         subtitle = payload.subtitle,
