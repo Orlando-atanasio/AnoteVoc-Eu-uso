@@ -34,6 +34,7 @@ sealed class NoteProtectionError(val userMessage: String) {
     data object MigrationFailed : NoteProtectionError("Não foi possível concluir a atualização de proteção da nota.")
     data object OperationNotAllowed : NoteProtectionError("Esta operação não é permitida para o estado atual da nota.")
     data object ConcurrentModification : NoteProtectionError("Os dados de proteção da nota foram alterados. Tente novamente.")
+    data object PayloadTooLarge : NoteProtectionError("O conteúdo da nota excede o limite suportado para proteção.")
 }
 
 sealed class NoteUnlockOutcome {
@@ -56,6 +57,15 @@ sealed class NoteLockUpdateOutcome {
 sealed class NoteLockRemovalOutcome {
     data class Success(val unlockedNote: Note) : NoteLockRemovalOutcome()
     data class Failure(val error: NoteProtectionError) : NoteLockRemovalOutcome()
+}
+
+sealed class ProtectedNoteSaveOutcome {
+    data class Success(
+        val savedNote: Note,
+        val sessionGeneration: Long
+    ) : ProtectedNoteSaveOutcome()
+
+    data class Failure(val error: NoteProtectionError) : ProtectedNoteSaveOutcome()
 }
 
 /**
@@ -493,6 +503,90 @@ object NoteProtectionCoordinator {
             scanDataUrl = note.scanDataUrl,
             drawingDataUrl = note.drawingDataUrl
         )
+
+    /**
+     * Re-cifra [updatedPayload] utilizando exclusivamente a [dek] da sessão ativa para [noteId],
+     * preservando integralmente os metadados e a DEK protegida de [existingEnvelopeJson] e gerando
+     * novo nonce GCM aleatório de 12 bytes e nova tag de autenticação de 128 bits vinculada ao AAD.
+     */
+    internal fun reencryptEnvelopeWithSessionDek(
+        noteId: String,
+        existingEnvelopeJson: String,
+        updatedPayload: ProtectedNotePayloadV1,
+        dek: ByteArray,
+        maxPayloadBytes: Int = MAX_PROTECTED_PAYLOAD_BYTES
+    ): String {
+        if (noteId.isBlank()) {
+            throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+        }
+        if (existingEnvelopeJson.isBlank()) {
+            throw NoteProtectionFailureException(NoteProtectionError.InvalidEnvelope)
+        }
+        if (updatedPayload.payloadSchemaVersion != CryptoConfig.PAYLOAD_SCHEMA_VERSION_V1) {
+            throw NoteProtectionFailureException(NoteProtectionError.UnsupportedCryptoVersion)
+        }
+
+        val existingEnvelope = try {
+            CryptoManager.parseEncryptedNoteEnvelopeJson(existingEnvelopeJson).also {
+                CryptoManager.validateEncryptedNoteEnvelope(it)
+            }
+        } catch (ex: CryptoException.UnsupportedCryptoVersionException) {
+            throw NoteProtectionFailureException(NoteProtectionError.UnsupportedCryptoVersion)
+        } catch (_: CryptoException) {
+            throw NoteProtectionFailureException(NoteProtectionError.InvalidEnvelope)
+        }
+
+        val payloadJson = try {
+            serializePayload(updatedPayload)
+        } catch (ex: NoteProtectionFailureException) {
+            throw ex
+        } catch (_: OutOfMemoryError) {
+            throw NoteProtectionFailureException(NoteProtectionError.PayloadTooLarge)
+        } catch (_: Exception) {
+            throw NoteProtectionFailureException(NoteProtectionError.InvalidEnvelope)
+        }
+
+        val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8).size
+        if (payloadBytes > maxPayloadBytes) {
+            throw NoteProtectionFailureException(NoteProtectionError.PayloadTooLarge)
+        }
+
+        return try {
+            var contentCiphertext = CryptoManager.encryptTextWithDek(
+                noteId = noteId,
+                dek = dek,
+                plaintext = payloadJson,
+                cryptoVersion = existingEnvelope.cryptoVersion,
+                payloadSchemaVersion = existingEnvelope.payloadSchemaVersion
+            )
+            if (contentCiphertext.nonceBase64 == existingEnvelope.nonceBase64) {
+                contentCiphertext = CryptoManager.encryptTextWithDek(
+                    noteId = noteId,
+                    dek = dek,
+                    plaintext = payloadJson,
+                    cryptoVersion = existingEnvelope.cryptoVersion,
+                    payloadSchemaVersion = existingEnvelope.payloadSchemaVersion
+                )
+            }
+            val updatedEnvelope = EncryptedNoteEnvelope.fromParts(
+                dekEnvelope = existingEnvelope.toProtectedDekEnvelope(),
+                contentCiphertext = contentCiphertext
+            )
+            CryptoManager.validateEncryptedNoteEnvelope(updatedEnvelope)
+            val updatedJson = CryptoManager.toJson(updatedEnvelope)
+            // Garante round-trip estrutural estrito antes da persistência no SQLite
+            CryptoManager.parseEncryptedNoteEnvelopeJson(updatedJson)
+            updatedJson
+        } catch (ex: NoteProtectionFailureException) {
+            throw ex
+        } catch (ex: CryptoException) {
+            throw NoteProtectionFailureException(mapCryptoExceptionForUnlock(ex))
+        } catch (_: OutOfMemoryError) {
+            throw NoteProtectionFailureException(NoteProtectionError.PayloadTooLarge)
+        } catch (_: Exception) {
+            throw NoteProtectionFailureException(NoteProtectionError.PersistenceFailed)
+        }
+    }
 
     private fun serializeTablesJson(allTables: List<TableData>): String? = when {
         allTables.isEmpty() -> null

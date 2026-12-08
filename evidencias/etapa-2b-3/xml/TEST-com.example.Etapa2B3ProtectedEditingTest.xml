@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.Etapa2B3ProtectedEditingTest" tests="14" skipped="0" failures="0" errors="0" timestamp="2026-12-08T20:16:04.267Z" hostname="localhost" time="166.911">
+  <properties/>
+  <testcase name="A2_multiple sequential edits generate distinct nonces and survive lock cycle" classname="com.example.Etapa2B3ProtectedEditingTest" time="21.011"/>
+  <testcase name="B2_editing rich fields and scan attachment persists encrypted and restores intact on lock removal" classname="com.example.Etapa2B3ProtectedEditingTest" time="12.445"/>
+  <testcase name="C1_edited envelope decrypts directly rejects tampered ciphertext tag wrong password and wrong noteId AAD" classname="com.example.Etapa2B3ProtectedEditingTest" time="19.651"/>
+  <testcase name="E2_barrier race edit vs softDeleteNote and purgeNote never resurrects purged note or leaves active session" classname="com.example.Etapa2B3ProtectedEditingTest" time="7.966"/>
+  <testcase name="A1_edit unlocked V1 note rotates nonce ciphertext and tag preserves wrapped DEK leaks zero cleartext and recovers on reopen" classname="com.example.Etapa2B3ProtectedEditingTest" time="9.232"/>
+  <testcase name="C2_oversized payload fails cleanly without mutating envelope or downgrading cryptoVersion" classname="com.example.Etapa2B3ProtectedEditingTest" time="7.901"/>
+  <testcase name="D2_ViewModel rejects edit with obsolete sessionGeneration cleanly without overwriting persisted V1 data" classname="com.example.Etapa2B3ProtectedEditingTest" time="14.4"/>
+  <testcase name="E4_concurrent edits preserve deltas with editProtectedNoteV1 and detect stale envelopes across WAL repositories" classname="com.example.Etapa2B3ProtectedEditingTest" time="14.791"/>
+  <testcase name="E1_barrier race edit vs lockNote and lockAllNotes never commits or leaks active payload after lock" classname="com.example.Etapa2B3ProtectedEditingTest" time="10.556"/>
+  <testcase name="E6_SQLite failure inside save transaction rolls back preserves prior envelope and caches zero cleartext" classname="com.example.Etapa2B3ProtectedEditingTest" time="9.376"/>
+  <testcase name="E5_envelope modified between initial read and transaction write returns ConcurrentModification and rolls back" classname="com.example.Etapa2B3ProtectedEditingTest" time="3.447"/>
+  <testcase name="E3_barrier race edit vs verifyAndRemoveNoteLockWithOutcome yields single consistent outcome" classname="com.example.Etapa2B3ProtectedEditingTest" time="17.41"/>
+  <testcase name="D1_save enforces active session generation vault close lockNote lockAllNotes and cross-note isolation" classname="com.example.Etapa2B3ProtectedEditingTest" time="12.648"/>
+  <testcase name="B1_partial edit preserves subtitle hint checklist tables format spans colors drawing and scan attachment" classname="com.example.Etapa2B3ProtectedEditingTest" time="6.07"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

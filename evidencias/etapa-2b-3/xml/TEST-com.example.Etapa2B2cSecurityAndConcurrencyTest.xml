@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.Etapa2B2cSecurityAndConcurrencyTest" tests="20" skipped="0" failures="0" errors="0" timestamp="2026-12-08T20:19:03.529Z" hostname="localhost" time="155.275">
+  <properties/>
+  <testcase name="D3_bodyHistory is cleared upon locking note, lockAllNotes, and onCleared" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="7.447"/>
+  <testcase name="D5_verifyAndRemoveNoteLockWithOutcome returns typed errors including corrupt envelope and persistence failure" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="8.982"/>
+  <testcase name="D2_barrier race unlockAndMigrateNote vs deleteFolder preserves V1 integrity without snapshot regression" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="11.19"/>
+  <testcase name="D5_deterministic simulation of note deletion during V0 and V1 verifyAndRemove returns NoteNotFound and rolls back" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="11.706"/>
+  <testcase name="D5_deterministic simulation of lockSalt and lockHash change during V0 verifyAndRemove returns ConcurrentModification and rolls back" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="0.105"/>
+  <testcase name="D4_setNoteLock rejects V1 notes and blank lock credentials without mutating DB" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="2.86"/>
+  <testcase name="D5_independent WAL transactions racing across two repositories preserve atomicity and data integrity" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="6.949"/>
+  <testcase name="D2_purgeTrash invalidates session inside mutex critical section before contending operation observes deletion" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="3.853"/>
+  <testcase name="D2_barrier race unlockAndMigrateNote vs softDeleteNotes preserves V1 envelope and fresh lock state" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="5.835"/>
+  <testcase name="D2_concurrent softDeleteNotes and moveNotes revalidate fresh lock state per note" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="0.1"/>
+  <testcase name="D6_closed V1 note hides hint in DB, recovers hint on unlock, and preserves hint upon lock removal" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="10.227"/>
+  <testcase name="D2_barrier race unlockAndMigrateNote vs moveNotes preserves V1 envelope and revalidates fresh lock state" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="7.217"/>
+  <testcase name="D2_concurrent deleteFolder moves closed V1 note, deletes new concurrent notes, and removes folder" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="2.859"/>
+  <testcase name="D1_direct repository updateNote encrypts when session active and rejects payload mutation when closed" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="10.425"/>
+  <testcase name="D1_v1 unlocked note allows encrypted edits in ViewModel and wipes history on lock" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="16.045"/>
+  <testcase name="D5_deterministic simulation of encryptedEnvelopeJson change during V1 verifyAndRemove returns ConcurrentModification and rolls back" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="6.959"/>
+  <testcase name="D3_stale ViewModel unlock after dismissUnlockPrompt revokes session and clears payload" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="12.954"/>
+  <testcase name="D3_stale ViewModel unlock after lockAllNotes does not open editor or retain vault session" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="16.914"/>
+  <testcase name="D2_concurrent purgeTrash preserves concurrently restored note and invalidates purged vault session inside critical section" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="5.41"/>
+  <testcase name="D2_barrier race unlockAndMigrateNote vs purgeTrash never resurrects deleted note or leaves active session" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="7.23"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -22,12 +22,15 @@ import com.example.utils.BackupActionResult
 import com.example.utils.BackupManager
 import com.example.utils.BackupParseResult
 import com.example.utils.BackupShareResult
+import com.example.utils.CryptoConfig
 import com.example.utils.LockUtils
 import com.example.utils.NoteLockRemovalOutcome
 import com.example.utils.NoteLockUpdateOutcome
+import com.example.utils.NoteProtectionError
 import com.example.utils.NoteSessionVault
 import com.example.utils.NoteUnlockOutcome
 import com.example.utils.ParsedBackup
+import com.example.utils.ProtectedNoteSaveOutcome
 import com.example.utils.SmartSearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -165,6 +168,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private val uiGlobalSessionEpoch = AtomicLong(0L)
     private val uiNoteSessionEpochs = ConcurrentHashMap<String, AtomicLong>()
     private val unlockRequestSeq = ConcurrentHashMap<String, AtomicLong>()
+    private val activeV1SessionGenerations = ConcurrentHashMap<String, Long>()
+    private val editMutationSequences = ConcurrentHashMap<String, AtomicLong>()
 
     @VisibleForTesting
     internal var onAfterUnlockSuccessBeforeUiApplyForTest: (suspend (noteId: String) -> Unit)? = null
@@ -174,6 +179,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun noteUnlockSeq(noteId: String): AtomicLong =
         unlockRequestSeq.computeIfAbsent(noteId) { AtomicLong(0L) }
+
+    private fun noteEditSeq(noteId: String): AtomicLong =
+        editMutationSequences.computeIfAbsent(noteId) { AtomicLong(0L) }
 
     val currentNote: StateFlow<Note?> = combine(notes, _currentNoteId, _activeFallbackNote) { list, id, fallback ->
         if (id == null) null else fallback?.takeIf { it.id == id } ?: list.firstOrNull { it.id == id }
@@ -319,6 +327,11 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
                     val unlocked = outcome.unlockedNote
+                    if (unlocked.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && outcome.sessionGeneration > 0L) {
+                        activeV1SessionGenerations[noteId] = outcome.sessionGeneration
+                    } else {
+                        activeV1SessionGenerations.remove(noteId)
+                    }
                     seedHistoryFor(unlocked)
                     _activeFallbackNote.value = unlocked
                     _currentNoteId.value = noteId
@@ -458,18 +471,106 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun isV1ReadOnlyLockedNote(note: Note): Boolean = note.isV1ReadOnly
+    private fun isEditorEditBlocked(note: Note): Boolean =
+        note.isEditorReadOnly ||
+            (note.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 &&
+                note.isLocked &&
+                (!repository.isSessionActiveForNote(note.id) || (activeV1SessionGenerations[note.id] ?: 0L) <= 0L))
+
+    private fun persistNoteMutation(
+        noteId: String,
+        initialNote: Note,
+        mutation: (Note) -> Note,
+        afterSuccess: (() -> Unit)? = null
+    ) {
+        val updated = mutation(initialNote)
+        updateFallbackIfMatching(updated)
+        val mutationSeq = noteEditSeq(noteId).incrementAndGet()
+        val isProtectedV1 = initialNote.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && initialNote.isLocked
+        val expectedGen = if (isProtectedV1) activeV1SessionGenerations[noteId] else null
+
+        viewModelScope.launch {
+            if (isProtectedV1) {
+                val outcome = if (expectedGen == null || expectedGen <= 0L) {
+                    ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+                } else {
+                    repository.editProtectedNoteV1(
+                        noteId = noteId,
+                        expectedSessionGeneration = expectedGen,
+                        bumpTimestamp = true,
+                        transform = mutation
+                    )
+                }
+                when (outcome) {
+                    is ProtectedNoteSaveOutcome.Success -> {
+                        if (noteEditSeq(noteId).get() == mutationSeq &&
+                            activeV1SessionGenerations[noteId] == outcome.sessionGeneration
+                        ) {
+                            updateFallbackIfMatching(outcome.savedNote)
+                        }
+                        afterSuccess?.invoke()
+                    }
+                    is ProtectedNoteSaveOutcome.Failure -> {
+                        handleProtectedSaveFailure(noteId, mutationSeq, outcome.error)
+                    }
+                }
+            } else {
+                repository.updateNote(updated)
+                afterSuccess?.invoke()
+            }
+        }
+    }
+
+    private suspend fun handleProtectedSaveFailure(
+        noteId: String,
+        mutationSeq: Long,
+        error: NoteProtectionError
+    ) {
+        showToast(error.userMessage)
+        if (error == NoteProtectionError.SessionClosed || error == NoteProtectionError.NoteNotFound) {
+            activeV1SessionGenerations.remove(noteId)
+            if (historyNoteId == noteId) {
+                clearBodyHistory()
+            }
+            if (_currentNoteId.value == noteId) {
+                _activeFallbackNote.value = null
+                _currentNoteId.value = null
+                if (_viewMode.value == ViewMode.NOTE_EDITOR) {
+                    _viewMode.value = ViewMode.NOTES_LIST
+                }
+            }
+            return
+        }
+        if (noteEditSeq(noteId).get() == mutationSeq) {
+            val latest = repository.getNoteById(noteId)
+            if (latest != null && !latest.isEditorReadOnly) {
+                updateFallbackIfMatching(latest)
+                if (historyNoteId == noteId) {
+                    seedHistoryFor(latest)
+                }
+                _editorRevision.value += 1
+            } else {
+                activeV1SessionGenerations.remove(noteId)
+                if (historyNoteId == noteId) {
+                    clearBodyHistory()
+                }
+                if (_currentNoteId.value == noteId) {
+                    _activeFallbackNote.value = null
+                    _currentNoteId.value = null
+                    if (_viewMode.value == ViewMode.NOTE_EDITOR) {
+                        _viewMode.value = ViewMode.NOTES_LIST
+                    }
+                }
+            }
+        }
+    }
 
     fun updateNoteTitle(noteId: String, title: String) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
+        if (isEditorEditBlocked(note)) return
         if (note.title == title) return
-        val updated = note.copy(title = title)
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-        }
+        persistNoteMutation(noteId, note, mutation = { it.copy(title = title) })
     }
 
     fun updateNoteBodyAndSpans(
@@ -483,86 +584,74 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
-        val cleanTables = when {
-            tables != null -> tables.map { tbl ->
-                tbl.copy(position = tbl.position?.coerceIn(0, body.length))
-            }.takeIf { it.isNotEmpty() }
-            tablePosition != null -> {
-                val existing = note.resolvedTables()
-                if (existing.isEmpty()) null
-                else existing.mapIndexed { idx, tbl ->
-                    if (idx == 0) tbl.copy(position = tablePosition.coerceIn(0, body.length))
-                    else tbl.copy(position = tbl.position?.coerceIn(0, body.length))
+        if (isEditorEditBlocked(note)) return
+        fun computeBodyUpdate(target: Note): Note {
+            val cleanTables = when {
+                tables != null -> tables.map { tbl ->
+                    tbl.copy(position = tbl.position?.coerceIn(0, body.length))
+                }.takeIf { it.isNotEmpty() }
+                tablePosition != null -> {
+                    val existing = target.resolvedTables()
+                    if (existing.isEmpty()) null
+                    else existing.mapIndexed { idx, tbl ->
+                        if (idx == 0) tbl.copy(position = tablePosition.coerceIn(0, body.length))
+                        else tbl.copy(position = tbl.position?.coerceIn(0, body.length))
+                    }
                 }
+                else -> target.resolvedTables().takeIf { it.isNotEmpty() }
             }
-            else -> note.resolvedTables().takeIf { it.isNotEmpty() }
-        }
-        var nextFormat = note.format
-        if (checklistPosition != null && !note.checklist.isNullOrEmpty()) {
-            nextFormat = (nextFormat ?: NoteFormat()).copy(checklistPosition = checklistPosition.coerceIn(0, body.length))
-        }
-        val firstTablePos = cleanTables?.firstOrNull()?.position ?: tablePosition?.coerceIn(0, body.length)
-        if (firstTablePos != null && cleanTables != null) {
-            nextFormat = (nextFormat ?: NoteFormat()).copy(
-                tablePosition = firstTablePos,
-                tableBeforeChecklist = cleanTables.firstOrNull()?.beforeChecklist ?: nextFormat?.tableBeforeChecklist
+            var nextFormat = target.format
+            if (checklistPosition != null && !target.checklist.isNullOrEmpty()) {
+                nextFormat = (nextFormat ?: NoteFormat()).copy(checklistPosition = checklistPosition.coerceIn(0, body.length))
+            }
+            val firstTablePos = cleanTables?.firstOrNull()?.position ?: tablePosition?.coerceIn(0, body.length)
+            if (firstTablePos != null && cleanTables != null) {
+                nextFormat = (nextFormat ?: NoteFormat()).copy(
+                    tablePosition = firstTablePos,
+                    tableBeforeChecklist = cleanTables.firstOrNull()?.beforeChecklist ?: nextFormat?.tableBeforeChecklist
+                )
+            }
+            return target.copy(
+                body = body,
+                bodySpans = spans,
+                table = cleanTables?.firstOrNull(),
+                tables = cleanTables,
+                format = nextFormat
             )
         }
+        val preview = computeBodyUpdate(note)
         recordHistory(
             noteId = noteId,
-            body = body,
-            spans = spans,
-            tables = cleanTables,
-            checklistPosition = nextFormat?.checklistPosition,
-            tablePosition = nextFormat?.tablePosition,
-            tableBeforeChecklist = nextFormat?.tableBeforeChecklist,
+            body = preview.body,
+            spans = preview.bodySpans,
+            tables = preview.tables,
+            checklistPosition = preview.format?.checklistPosition,
+            tablePosition = preview.format?.tablePosition,
+            tableBeforeChecklist = preview.format?.tableBeforeChecklist,
             kind = historyKind
         )
-        val updated = note.copy(
-            body = body,
-            bodySpans = spans,
-            table = cleanTables?.firstOrNull(),
-            tables = cleanTables,
-            format = nextFormat
-        )
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-        }
+        persistNoteMutation(noteId, note, mutation = ::computeBodyUpdate)
     }
 
     fun updateNoteFormat(noteId: String, format: NoteFormat) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
-        val updated = note.copy(format = format)
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-        }
+        if (isEditorEditBlocked(note)) return
+        persistNoteMutation(noteId, note, mutation = { it.copy(format = format) })
     }
 
     fun updateNotePageBackground(noteId: String, pageBackground: String?) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
-        val updated = note.copy(pageBackground = pageBackground)
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-        }
+        if (isEditorEditBlocked(note)) return
+        persistNoteMutation(noteId, note, mutation = { it.copy(pageBackground = pageBackground) })
     }
 
     fun updateNotePageColor(noteId: String, pageColor: String?) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
-        val updated = note.copy(pageColor = pageColor)
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-        }
+        if (isEditorEditBlocked(note)) return
+        persistNoteMutation(noteId, note, mutation = { it.copy(pageColor = pageColor) })
     }
 
     fun updateNoteChecklist(
@@ -572,20 +661,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
-        val cleanChecklist = checklist?.takeIf { it.isNotEmpty() }
-        val nextFormat = when {
-            cleanChecklist == null -> note.format?.copy(checklistPosition = null)
-            checklistPosition != null -> (note.format ?: NoteFormat()).copy(
-                checklistPosition = checklistPosition.coerceIn(0, note.body.length)
-            )
-            else -> note.format
+        if (isEditorEditBlocked(note)) return
+        fun computeChecklistUpdate(target: Note): Note {
+            val cleanChecklist = checklist?.takeIf { it.isNotEmpty() }
+            val nextFormat = when {
+                cleanChecklist == null -> target.format?.copy(checklistPosition = null)
+                checklistPosition != null -> (target.format ?: NoteFormat()).copy(
+                    checklistPosition = checklistPosition.coerceIn(0, target.body.length)
+                )
+                else -> target.format
+            }
+            return target.copy(checklist = cleanChecklist, format = nextFormat)
         }
-        val updated = note.copy(checklist = cleanChecklist, format = nextFormat)
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-        }
+        persistNoteMutation(noteId, note, mutation = ::computeChecklistUpdate)
     }
 
     fun updateNoteTables(
@@ -595,42 +683,42 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
-        val cleanTables = tables.mapIndexed { idx, tbl ->
-            val stableId = tbl.id.ifBlank { "table_$idx" }
-            tbl.copy(
-                id = stableId,
-                position = tbl.position?.coerceIn(0, note.body.length)
-            )
-        }.takeIf { it.isNotEmpty() }
-        val first = cleanTables?.firstOrNull()
-        val nextFormat = if (first == null) {
-            note.format?.copy(tablePosition = null, tableBeforeChecklist = null)
-        } else {
-            (note.format ?: NoteFormat()).copy(
-                tablePosition = first.position ?: note.format?.tablePosition,
-                tableBeforeChecklist = first.beforeChecklist ?: note.format?.tableBeforeChecklist
+        if (isEditorEditBlocked(note)) return
+        fun computeTablesUpdate(target: Note): Note {
+            val cleanTables = tables.mapIndexed { idx, tbl ->
+                val stableId = tbl.id.ifBlank { "table_$idx" }
+                tbl.copy(
+                    id = stableId,
+                    position = tbl.position?.coerceIn(0, target.body.length)
+                )
+            }.takeIf { it.isNotEmpty() }
+            val first = cleanTables?.firstOrNull()
+            val nextFormat = if (first == null) {
+                target.format?.copy(tablePosition = null, tableBeforeChecklist = null)
+            } else {
+                (target.format ?: NoteFormat()).copy(
+                    tablePosition = first.position ?: target.format?.tablePosition,
+                    tableBeforeChecklist = first.beforeChecklist ?: target.format?.tableBeforeChecklist
+                )
+            }
+            return target.copy(
+                table = first,
+                tables = cleanTables,
+                format = nextFormat
             )
         }
+        val preview = computeTablesUpdate(note)
         recordHistory(
             noteId = noteId,
-            body = note.body,
-            spans = note.bodySpans,
-            tables = cleanTables,
-            checklistPosition = nextFormat?.checklistPosition,
-            tablePosition = nextFormat?.tablePosition,
-            tableBeforeChecklist = nextFormat?.tableBeforeChecklist,
+            body = preview.body,
+            spans = preview.bodySpans,
+            tables = preview.tables,
+            checklistPosition = preview.format?.checklistPosition,
+            tablePosition = preview.format?.tablePosition,
+            tableBeforeChecklist = preview.format?.tableBeforeChecklist,
             kind = historyKind
         )
-        val updated = note.copy(
-            table = first,
-            tables = cleanTables,
-            format = nextFormat
-        )
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-        }
+        persistNoteMutation(noteId, note, mutation = ::computeTablesUpdate)
     }
 
     fun updateNoteTable(
@@ -642,7 +730,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
+        if (isEditorEditBlocked(note)) return
         if (table == null) {
             updateNoteTables(noteId, emptyList(), historyKind)
         } else {
@@ -656,15 +744,17 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun attachScanToNote(noteId: String, scanPath: String?) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
-        val updated = note.copy(
-            hasScan = !scanPath.isNullOrBlank(),
-            scanDataUrl = scanPath
+        if (isEditorEditBlocked(note)) return
+        persistNoteMutation(
+            noteId = noteId,
+            initialNote = note,
+            mutation = { target ->
+                target.copy(
+                    hasScan = !scanPath.isNullOrBlank(),
+                    scanDataUrl = scanPath
+                )
+            }
         )
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-        }
     }
 
     fun moveSingleNote(noteId: String, targetFolderId: String) {
@@ -675,7 +765,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _currentNoteId.value = null
         _viewMode.value = ViewMode.NOTES_LIST
         viewModelScope.launch {
-            repository.updateNote(note.copy(folderId = targetFolderId), bumpTimestamp = false)
+            repository.moveNoteFolder(noteId, targetFolderId)
         }
     }
 
@@ -757,6 +847,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             val cleanHint = hint.trim().ifEmpty { null }
             when (val outcome = repository.setNoteLock(noteId, true, salt, hash, cleanHint)) {
                 is NoteLockUpdateOutcome.Success -> {
+                    activeV1SessionGenerations.remove(noteId)
                     noteSessionEpoch(noteId).incrementAndGet()
                     noteUnlockSeq(noteId).incrementAndGet()
                     if (_currentNoteId.value == noteId) {
@@ -783,6 +874,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         registerUserActivity()
         val outcome = repository.verifyAndRemoveNoteLockWithOutcome(note.id, password)
         if (outcome is NoteLockRemovalOutcome.Success) {
+            activeV1SessionGenerations.remove(note.id)
             noteSessionEpoch(note.id).incrementAndGet()
             updateFallbackIfMatching(outcome.unlockedNote)
         }
@@ -793,6 +885,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         verifyAndRemoveNoteLockWithOutcome(note, password) is NoteLockRemovalOutcome.Success
 
     fun lockNote(noteId: String) {
+        activeV1SessionGenerations.remove(noteId)
         noteSessionEpoch(noteId).incrementAndGet()
         noteUnlockSeq(noteId).incrementAndGet()
         repository.lockNote(noteId)
@@ -815,6 +908,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lockAllNotes() {
+        activeV1SessionGenerations.clear()
         uiGlobalSessionEpoch.incrementAndGet()
         repository.lockAllNotes()
         _pendingLockedNote.value = null
@@ -835,6 +929,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         autoLockJob?.cancel()
+        activeV1SessionGenerations.clear()
         uiGlobalSessionEpoch.incrementAndGet()
         clearBodyHistory()
         _activeFallbackNote.value = null
@@ -892,7 +987,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     // Undo / Redo for Note Editor body & tables
     private fun seedHistoryFor(note: Note) {
-        if (isV1ReadOnlyLockedNote(note)) {
+        if (isEditorEditBlocked(note)) {
             clearBodyHistory()
             return
         }
@@ -917,7 +1012,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun ensureHistorySeeded(note: Note) {
-        if (isV1ReadOnlyLockedNote(note)) {
+        if (isEditorEditBlocked(note)) {
             if (historyNoteId == note.id) clearBodyHistory()
             return
         }
@@ -993,43 +1088,47 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun applyHistorySnapshot(noteId: String, snap: BodyHistoryEntry) {
         val note = findActiveNote(noteId) ?: return
-        val restoredTables = snap.tables ?: snap.table?.let { listOf(it) }
-        val nextFormat = if (
-            restoredTables != null ||
-            note.format?.tablePosition != null ||
-            snap.tablePosition != null ||
-            (!note.checklist.isNullOrEmpty() && snap.checklistPosition != null)
-        ) {
-            (note.format ?: NoteFormat()).copy(
-                checklistPosition = if (!note.checklist.isNullOrEmpty()) {
-                    snap.checklistPosition?.coerceIn(0, snap.body.length) ?: note.format?.checklistPosition
-                } else {
-                    note.format?.checklistPosition
-                },
-                tablePosition = snap.tablePosition,
-                tableBeforeChecklist = snap.tableBeforeChecklist
+        if (isEditorEditBlocked(note)) return
+        fun applySnap(target: Note): Note {
+            val restoredTables = snap.tables ?: snap.table?.let { listOf(it) }
+            val nextFormat = if (
+                restoredTables != null ||
+                target.format?.tablePosition != null ||
+                snap.tablePosition != null ||
+                (!target.checklist.isNullOrEmpty() && snap.checklistPosition != null)
+            ) {
+                (target.format ?: NoteFormat()).copy(
+                    checklistPosition = if (!target.checklist.isNullOrEmpty()) {
+                        snap.checklistPosition?.coerceIn(0, snap.body.length) ?: target.format?.checklistPosition
+                    } else {
+                        target.format?.checklistPosition
+                    },
+                    tablePosition = snap.tablePosition,
+                    tableBeforeChecklist = snap.tableBeforeChecklist
+                )
+            } else {
+                target.format
+            }
+            return target.copy(
+                body = snap.body,
+                bodySpans = snap.bodySpans,
+                table = restoredTables?.firstOrNull(),
+                tables = restoredTables,
+                format = nextFormat
             )
-        } else {
-            note.format
         }
-        val updated = note.copy(
-            body = snap.body,
-            bodySpans = snap.bodySpans,
-            table = restoredTables?.firstOrNull(),
-            tables = restoredTables,
-            format = nextFormat
+        persistNoteMutation(
+            noteId = noteId,
+            initialNote = note,
+            mutation = ::applySnap,
+            afterSuccess = { _editorRevision.value += 1 }
         )
-        updateFallbackIfMatching(updated)
-        viewModelScope.launch {
-            repository.updateNote(updated)
-            _editorRevision.value += 1
-        }
     }
 
     fun undoBody(noteId: String) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
+        if (isEditorEditBlocked(note)) return
         if (historyNoteId != noteId || bodyCursor <= 0) return
         bodyCursor -= 1
         val snap = bodyHistory[bodyCursor]
@@ -1041,7 +1140,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun redoBody(noteId: String) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
-        if (isV1ReadOnlyLockedNote(note)) return
+        if (isEditorEditBlocked(note)) return
         if (historyNoteId != noteId || bodyCursor >= bodyHistory.lastIndex) return
         bodyCursor += 1
         val snap = bodyHistory[bodyCursor]

@@ -159,7 +159,7 @@ class Etapa2B2cSecurityAndConcurrencyTest {
     }
 
     @Test
-    fun `D1_v1 unlocked note blocks content mutations in ViewModel and keeps envelope intact`() {
+    fun `D1_v1 unlocked note allows encrypted edits in ViewModel and wipes history on lock`() {
         val app = context.applicationContext as Application
         val vm = NotesViewModel(app)
         try {
@@ -192,44 +192,42 @@ class Etapa2B2cSecurityAndConcurrencyTest {
             }
 
             val v1Note = vm.currentNote.value!!
-            assertTrue(v1Note.isV1ReadOnly)
-            assertFalse(vm.canUndo.value)
-            assertFalse(vm.canRedo.value)
-            assertFalse(vm.hasBodyHistoryForTest(noteId))
+            assertFalse(v1Note.isV1ReadOnly)
+            assertFalse(v1Note.isEditorReadOnly)
 
-            vm.updateNoteTitle(noteId, "Título Adulterado")
-            vm.updateNoteBodyAndSpans(noteId, "Corpo Adulterado", null)
+            vm.updateNoteTitle(noteId, "Título Editado V1")
+            vm.updateNoteBodyAndSpans(noteId, "Corpo Editado V1", null)
             vm.updateNoteFormat(noteId, NoteFormat(hierarchy = "body", bold = true))
             vm.updateNotePageBackground(noteId, "lines")
             vm.updateNotePageColor(noteId, "#123456")
-            vm.updateNoteChecklist(noteId, emptyList(), null)
-            vm.updateNoteTables(noteId, emptyList())
-            vm.updateNoteTable(noteId, null)
-            vm.attachScanToNote(noteId, "/tmp/fake.jpg")
-            vm.undoBody(noteId)
-            vm.redoBody(noteId)
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-
-            val afterAttempts = vm.currentNote.value!!
-            assertEquals("Título Original", afterAttempts.title)
-            assertEquals("Conteúdo Original", afterAttempts.body)
-            assertEquals(1, afterAttempts.checklist?.size)
-            assertEquals(1, afterAttempts.resolvedTables().size)
-            assertNull(afterAttempts.scanDataUrl)
-
             vm.togglePin(noteId)
-            waitUntilMainLooperIdle { vm.notes.value.firstOrNull { it.id == noteId }?.isPinned == true }
+            waitUntilMainLooperIdle {
+                val cur = vm.notes.value.firstOrNull { it.id == noteId }
+                cur != null && cur.title == "Título Editado V1" && cur.body == "Corpo Editado V1" && cur.isPinned
+            }
+            assertTrue(vm.hasBodyHistoryForTest(noteId))
+            assertTrue(vm.canUndo.value)
 
             vm.lockAllNotes()
-            val reopenTarget = vm.notes.value.first { it.id == noteId }
-            vm.openNote(reopenTarget)
+            assertFalse(vm.hasBodyHistoryForTest())
+            assertFalse(vm.canUndo.value)
+            assertFalse(vm.canRedo.value)
+            val closedV1 = vm.notes.value.first { it.id == noteId }
+            assertTrue(closedV1.isV1ReadOnly)
+            // Tentativa de edição após bloqueio não produz efeito
+            vm.updateNoteTitle(noteId, "Sobrescrita Sem Sessão")
+
+            vm.openNote(closedV1)
             vm.submitUnlockPendingNote("SenhaV1!2026")
             waitUntilMainLooperIdle(15_000) {
                 vm.viewMode.value == ViewMode.NOTE_EDITOR && vm.currentNote.value?.isUnlockedTemp == true
             }
             val reopened = vm.currentNote.value!!
-            assertEquals("Título Original", reopened.title)
-            assertEquals("Conteúdo Original", reopened.body)
+            assertEquals("Título Editado V1", reopened.title)
+            assertEquals("Corpo Editado V1", reopened.body)
+            assertEquals("lines", reopened.pageBackground)
+            assertEquals("#123456", reopened.pageColor)
+            assertEquals(true, reopened.format?.bold)
             assertTrue(reopened.isPinned)
         } finally {
             vm.clearForTest()
@@ -237,31 +235,51 @@ class Etapa2B2cSecurityAndConcurrencyTest {
     }
 
     @Test
-    fun `D1_direct repository updateNote on V1 note persists only safe metadata without mutating payload`() = runBlocking {
+    fun `D1_direct repository updateNote encrypts when session active and rejects payload mutation when closed`() = runBlocking {
         val legacy = seedLegacyLockedEntity(id = "d1-repo-v1", password = "PassRepo1")
         val unlocked = (repository.unlockAndMigrateNote(legacy.id, "PassRepo1") as NoteUnlockOutcome.Success).unlockedNote
-        val originalEntity = db.noteDao().getById(legacy.id)!!
+        val envelopeAfterMigration = db.noteDao().getById(legacy.id)!!.encryptedEnvelopeJson!!
 
+        // Com sessão ativa, updateNote persiste alterações cifradas sem vazamento em claro
         repository.updateNote(
             unlocked.copy(
                 folderId = "custom",
                 isPinned = false,
-                title = "Sobrescrito em Memória",
-                body = "Texto sobrescrito",
-                hasScan = true
+                title = "Título Atualizado Cifrado",
+                body = "Corpo Atualizado Cifrado",
+                hasScan = true,
+                scanDataUrl = "/tmp/scan_protected.jpg"
             )
         )
 
-        val entityAfter = db.noteDao().getById(legacy.id)!!
-        assertEquals("custom", entityAfter.folderId)
-        assertFalse(entityAfter.isPinned)
-        assertFalse(entityAfter.hasScan)
-        assertNoCleartextLeakInV1Entity(entityAfter)
-        assertEquals(originalEntity.encryptedEnvelopeJson, entityAfter.encryptedEnvelopeJson)
+        val entityAfterActiveEdit = db.noteDao().getById(legacy.id)!!
+        assertEquals("custom", entityAfterActiveEdit.folderId)
+        assertFalse(entityAfterActiveEdit.isPinned)
+        assertTrue(entityAfterActiveEdit.hasScan)
+        assertNoCleartextLeakInV1Entity(entityAfterActiveEdit)
+        assertTrue(entityAfterActiveEdit.encryptedEnvelopeJson != envelopeAfterMigration)
 
-        val reloaded = repository.getNoteById(legacy.id)!!
-        assertEquals("Título Original", reloaded.title)
-        assertEquals("Corpo protegido imutável", reloaded.body)
+        val envelopeAfterEdit = entityAfterActiveEdit.encryptedEnvelopeJson!!
+
+        // Com sessão fechada, updateNote rejeita mutação sem vazar texto claro nem alterar o envelope
+        repository.lockAllNotes()
+        repository.updateNote(
+            unlocked.copy(
+                folderId = "notas",
+                title = "Sobrescrito Sem Sessão",
+                body = "Texto Sem Sessão"
+            )
+        )
+        val entityAfterClosedAttempt = db.noteDao().getById(legacy.id)!!
+        assertEquals(envelopeAfterEdit, entityAfterClosedAttempt.encryptedEnvelopeJson)
+        assertEquals("custom", entityAfterClosedAttempt.folderId)
+        assertNoCleartextLeakInV1Entity(entityAfterClosedAttempt)
+
+        // Reabrir confirma que apenas a edição autorizada com sessão foi persistida
+        val reopened = (repository.unlockAndMigrateNote(legacy.id, "PassRepo1") as NoteUnlockOutcome.Success).unlockedNote
+        assertEquals("Título Atualizado Cifrado", reopened.title)
+        assertEquals("Corpo Atualizado Cifrado", reopened.body)
+        assertEquals("/tmp/scan_protected.jpg", reopened.scanDataUrl)
     }
 
     @Test

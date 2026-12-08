@@ -111,6 +111,38 @@ interface NoteDao {
 
     @Query("DELETE FROM notes WHERE id = :id AND deletedAt IS NOT NULL")
     suspend fun deleteIfTrashed(id: String): Int
+
+    @Query(
+        """
+        UPDATE notes SET
+            encryptedEnvelopeJson = :newEnvelopeJson,
+            folderId = :folderId,
+            updatedAt = :updatedAt,
+            timeFormatted = :timeFormatted,
+            dateCategory = :dateCategory,
+            isPinned = :isPinned,
+            hasScan = :hasScan,
+            deletedAt = :deletedAt
+        WHERE id = :id
+          AND isLocked = 1
+          AND cryptoVersion = 1
+          AND lockSalt IS NULL
+          AND lockHash IS NULL
+          AND encryptedEnvelopeJson = :expectedEnvelopeJson
+        """
+    )
+    suspend fun updateProtectedEnvelopeV1(
+        id: String,
+        expectedEnvelopeJson: String,
+        newEnvelopeJson: String,
+        folderId: String,
+        updatedAt: String,
+        timeFormatted: String,
+        dateCategory: String,
+        isPinned: Boolean,
+        hasScan: Boolean,
+        deletedAt: String?
+    ): Int
 }
 
 @Database(

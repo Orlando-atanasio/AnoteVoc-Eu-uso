@@ -132,8 +132,14 @@ data class Note(
     val isV1ProtectedClosed: Boolean
         get() = cryptoVersion == 1 && isLockedClosed
 
+    val isUnsupportedCryptoVersion: Boolean
+        get() = cryptoVersion != 0 && cryptoVersion != 1
+
+    val isEditorReadOnly: Boolean
+        get() = isLockedClosed || isUnsupportedCryptoVersion
+
     val isV1ReadOnly: Boolean
-        get() = cryptoVersion == 1 && isLocked
+        get() = isV1ProtectedClosed || isUnsupportedCryptoVersion
 
     fun displayListTitle(): String =
         when {

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.NoteSessionVaultTest" tests="17" skipped="0" failures="0" errors="0" timestamp="2026-12-08T20:26:28.382Z" hostname="localhost" time="0.297">
+  <properties/>
+  <testcase name="reentrant mutation inside withDek on same thread fails fast without deadlock" classname="com.example.NoteSessionVaultTest" time="0.043"/>
+  <testcase name="querying and accessing nonexistent session behave safely without exposing keys" classname="com.example.NoteSessionVaultTest" time="0.01"/>
+  <testcase name="concurrent registrations across multiple threads keep all sessions intact and isolated" classname="com.example.NoteSessionVaultTest" time="0.014"/>
+  <testcase name="global invalidation waits for in-flight withDek, wipes keys, blocks queued readers, and allows reuse" classname="com.example.NoteSessionVaultTest" time="0.059"/>
+  <testcase name="invalid noteId invalid key size and unsupported crypto version are rejected" classname="com.example.NoteSessionVaultTest" time="0.002"/>
+  <testcase name="close is terminal zeros all internal buffers and permanently rejects new sessions or reopening" classname="com.example.NoteSessionVaultTest" time="0.001"/>
+  <testcase name="close waits for in-flight withDek, wipes keys, and rejects queued readers and new registrations" classname="com.example.NoteSessionVaultTest" time="0.061"/>
+  <testcase name="individual invalidation waits for active withDek on same noteId and rejects queued reader" classname="com.example.NoteSessionVaultTest" time="0.057"/>
+  <testcase name="concurrent post-close operations never resurrect sessions or reopen the vault" classname="com.example.NoteSessionVaultTest" time="0.006"/>
+  <testcase name="replacing key for same noteId zeros previous internal buffer and activates new key" classname="com.example.NoteSessionVaultTest" time="0.001"/>
+  <testcase name="defensive copy on input isolates vault from caller array mutation or wipe" classname="com.example.NoteSessionVaultTest" time="0.001"/>
+  <testcase name="individual invalidation zeros internal key array and blocks further access" classname="com.example.NoteSessionVaultTest" time="0.001"/>
+  <testcase name="valid registration activates session, tracks count and ids, and works with CryptoManager" classname="com.example.NoteSessionVaultTest" time="0.023"/>
+  <testcase name="concurrent readers execute simultaneously inside withDek without blocking each other" classname="com.example.NoteSessionVaultTest" time="0.013"/>
+  <testcase name="working copy is still wiped when callback inside withDek throws an exception" classname="com.example.NoteSessionVaultTest" time="0.002"/>
+  <testcase name="global invalidation zeros all internal buffers clears all sessions is idempotent and allows reuse" classname="com.example.NoteSessionVaultTest" time="0.0"/>
+  <testcase name="defensive copy on output prevents caller from mutating vault internal array and wipes working copy" classname="com.example.NoteSessionVaultTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

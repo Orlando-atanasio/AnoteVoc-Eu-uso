@@ -237,7 +237,7 @@ fun NoteEditorScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isV1ReadOnly = note.isV1ReadOnly
+    val isV1ReadOnly = note.isEditorReadOnly
 
     var showActionMenu by remember { mutableStateOf(false) }
     var showColorSheet by remember { mutableStateOf(false) }
@@ -1225,7 +1225,7 @@ fun NoteEditorScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Modo somente leitura — conteúdo protegido nesta versão para evitar perda de alterações.",
+                            text = "Modo somente leitura — nota bloqueada ou versão de proteção não suportada.",
                             fontSize = 12.sp,
                             color = AnoteColors.TextSecondary,
                             lineHeight = 16.sp,

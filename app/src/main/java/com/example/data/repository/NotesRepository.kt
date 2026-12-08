@@ -18,10 +18,12 @@ import com.example.utils.NoteProtectionError
 import com.example.utils.NoteProtectionFailureException
 import com.example.utils.NoteLockRemovalOutcome
 import com.example.utils.NoteLockUpdateOutcome
+import com.example.utils.NoteSessionClosedException
 import com.example.utils.NoteSessionVault
 import com.example.utils.NoteSessionVaultClosedException
 import com.example.utils.NoteUnlockOutcome
 import com.example.utils.ProtectedNotePayloadV1
+import com.example.utils.ProtectedNoteSaveOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -90,6 +92,18 @@ class NotesRepository @VisibleForTesting internal constructor(
 
     @VisibleForTesting
     internal var onInsideVerifyAndRemoveBeforeWriteForTest: ((noteId: String) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onAfterV1PayloadPreparedBeforeEncryptForTest: (suspend (noteId: String) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onAfterV1EncryptBeforeTransactionForTest: (suspend (noteId: String) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onInsideV1SaveTransactionBeforeWriteForTest: ((noteId: String) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onAfterV1SaveCommitBeforeCacheUpdateForTest: ((noteId: String) -> Unit)? = null
 
     companion object {
         const val TRASH_RETENTION_DAYS = 30L
@@ -785,40 +799,334 @@ class NotesRepository @VisibleForTesting internal constructor(
         return note
     }
 
-    suspend fun updateNote(note: Note, bumpTimestamp: Boolean = true) {
-        val finalNote = if (bumpTimestamp) {
-            val now = Instant.now()
-            val timeFormatted = LocalDateTime.ofInstant(now, ZoneId.systemDefault()).format(TIME_FMT)
-            note.copy(
-                updatedAt = now.toString(),
-                timeFormatted = timeFormatted,
-                dateCategory = "Hoje"
-            )
-        } else {
-            note
+    suspend fun saveProtectedNoteV1(
+        editedNote: Note,
+        expectedSessionGeneration: Long? = null,
+        bumpTimestamp: Boolean = true
+    ): ProtectedNoteSaveOutcome = saveProtectedNoteV1Internal(
+        noteId = editedNote.id,
+        expectedSessionGeneration = expectedSessionGeneration,
+        bumpTimestamp = bumpTimestamp,
+        buildTargetNote = { _ -> editedNote }
+    )
+
+    suspend fun editProtectedNoteV1(
+        noteId: String,
+        expectedSessionGeneration: Long? = null,
+        bumpTimestamp: Boolean = true,
+        transform: (Note) -> Note
+    ): ProtectedNoteSaveOutcome = saveProtectedNoteV1Internal(
+        noteId = noteId,
+        expectedSessionGeneration = expectedSessionGeneration,
+        bumpTimestamp = bumpTimestamp,
+        buildTargetNote = transform
+    )
+
+    private suspend fun saveProtectedNoteV1Internal(
+        noteId: String,
+        expectedSessionGeneration: Long?,
+        bumpTimestamp: Boolean,
+        buildTargetNote: (Note) -> Note
+    ): ProtectedNoteSaveOutcome {
+        if (noteId.isBlank()) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.NoteNotFound)
         }
-        noteMutex(finalNote.id).withLock {
-            db.withTransaction {
-                val existing = noteDao.getById(finalNote.id)
-                if (existing != null && existing.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && existing.isLocked) {
-                    // D1: Notas V1 são somente leitura para conteúdo nesta etapa; persiste apenas metadados seguros
-                    // sem sobrescrever unlockedPayloads nem divergir do envelope autenticado.
-                    noteDao.upsert(
-                        existing.copy(
-                            folderId = finalNote.folderId,
-                            updatedAt = finalNote.updatedAt,
-                            timeFormatted = finalNote.timeFormatted,
-                            dateCategory = finalNote.dateCategory,
-                            isPinned = finalNote.isPinned,
-                            deletedAt = finalNote.deletedAt,
-                            hasScan = existing.hasScan
-                        )
+        if (expectedSessionGeneration != null && expectedSessionGeneration <= 0L) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+        }
+        if (isVaultClosed) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+        }
+        return noteMutex(noteId).withLock {
+            saveProtectedNoteV1MutexHeld(
+                noteId = noteId,
+                expectedSessionGeneration = expectedSessionGeneration,
+                bumpTimestamp = bumpTimestamp,
+                existingEntityFromCaller = null,
+                buildTargetNote = buildTargetNote
+            )
+        }
+    }
+
+    private suspend fun saveProtectedNoteV1MutexHeld(
+        noteId: String,
+        expectedSessionGeneration: Long?,
+        bumpTimestamp: Boolean,
+        existingEntityFromCaller: NoteEntity?,
+        buildTargetNote: (Note) -> Note
+    ): ProtectedNoteSaveOutcome {
+        val activeGeneration: Long
+        val currentPayload: ProtectedNotePayloadV1
+        val startGlobalEpoch: Long
+        val startNoteVersion: Long
+        synchronized(sessionLock) {
+            if (isVaultClosed) {
+                return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+            }
+            val gen = noteSessionGenerations[noteId]
+            val payload = unlockedPayloads.value[noteId]
+            if (gen == null || payload == null || !sessionVault.hasActiveSession(noteId)) {
+                return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+            }
+            if (expectedSessionGeneration != null && gen != expectedSessionGeneration) {
+                return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+            }
+            activeGeneration = gen
+            currentPayload = payload
+            startGlobalEpoch = lockAllEpoch.get()
+            startNoteVersion = noteLockVersion(noteId).get()
+        }
+
+        val initialEntity = existingEntityFromCaller ?: try {
+            withContext(Dispatchers.IO) { noteDao.getById(noteId) }
+        } catch (ex: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        } catch (_: Throwable) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        } ?: return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.NoteNotFound)
+
+        if (!initialEntity.isLocked) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.OperationNotAllowed)
+        }
+        if (initialEntity.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1) {
+            return ProtectedNoteSaveOutcome.Failure(
+                if (initialEntity.cryptoVersion == 0) NoteProtectionError.OperationNotAllowed
+                else NoteProtectionError.UnsupportedCryptoVersion
+            )
+        }
+        val expectedEnvelopeJson = initialEntity.encryptedEnvelopeJson
+        if (expectedEnvelopeJson.isNullOrBlank() ||
+            initialEntity.lockSalt != null ||
+            initialEntity.lockHash != null
+        ) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.InvalidEnvelope)
+        }
+
+        val currentDomainNote = NoteProtectionCoordinator.toDomainNote(
+            entity = initialEntity,
+            isUnlockedTemp = true,
+            decryptedPayload = currentPayload
+        )
+        val candidateRaw = buildTargetNote(currentDomainNote)
+        if (candidateRaw.id != noteId) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.OperationNotAllowed)
+        }
+
+        val (resolvedUpdatedAt, resolvedTimeFormatted, resolvedDateCategory) = if (bumpTimestamp) {
+            val now = Instant.now()
+            val timeStr = LocalDateTime.ofInstant(now, ZoneId.systemDefault()).format(TIME_FMT)
+            Triple(now.toString(), timeStr, "Hoje")
+        } else {
+            Triple(initialEntity.updatedAt, initialEntity.timeFormatted, initialEntity.dateCategory)
+        }
+        val resolvedFolderId = candidateRaw.folderId.takeIf {
+            it.isNotBlank() && it != "all" && it != "trash"
+        } ?: initialEntity.folderId
+        val resolvedHasScan = candidateRaw.hasScan || !candidateRaw.scanDataUrl.isNullOrBlank()
+        val updatedPayload = NoteProtectionCoordinator.payloadFromDomainNote(
+            candidateRaw.copy(hasScan = resolvedHasScan)
+        )
+
+        try {
+            onAfterV1PayloadPreparedBeforeEncryptForTest?.invoke(noteId)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: NoteProtectionFailureException) {
+            return ProtectedNoteSaveOutcome.Failure(ex.error)
+        } catch (_: Throwable) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        }
+
+        val stillActiveBeforeEncrypt = synchronized(sessionLock) {
+            !isVaultClosed &&
+                lockAllEpoch.get() == startGlobalEpoch &&
+                noteLockVersion(noteId).get() == startNoteVersion &&
+                noteSessionGenerations[noteId] == activeGeneration &&
+                sessionVault.hasActiveSession(noteId)
+        }
+        if (!stillActiveBeforeEncrypt) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+        }
+
+        val newEnvelopeJson = try {
+            withContext(Dispatchers.Default) {
+                sessionVault.withDekIfActive(noteId) { dek ->
+                    NoteProtectionCoordinator.reencryptEnvelopeWithSessionDek(
+                        noteId = noteId,
+                        existingEnvelopeJson = expectedEnvelopeJson,
+                        updatedPayload = updatedPayload,
+                        dek = dek
                     )
-                } else if (existing != null && existing.cryptoVersion != 0) {
-                    // Ignora escrita direta em notas com cryptoVersion desconhecido.
-                } else {
-                    noteDao.upsert(finalNote.toEntity())
                 }
+            } ?: return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: NoteProtectionFailureException) {
+            return ProtectedNoteSaveOutcome.Failure(ex.error)
+        } catch (_: NoteSessionClosedException) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+        } catch (_: NoteSessionVaultClosedException) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+        } catch (_: Throwable) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        }
+
+        try {
+            onAfterV1EncryptBeforeTransactionForTest?.invoke(noteId)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: NoteProtectionFailureException) {
+            return ProtectedNoteSaveOutcome.Failure(ex.error)
+        } catch (_: Throwable) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        }
+
+        val committedEntity: NoteEntity = try {
+            withContext(Dispatchers.IO) {
+                db.withTransaction {
+                    onInsideV1SaveTransactionBeforeWriteForTest?.invoke(noteId)
+                    val fresh = noteDao.getById(noteId)
+                        ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+                    if (!fresh.isLocked ||
+                        fresh.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1 ||
+                        fresh.lockSalt != null ||
+                        fresh.lockHash != null ||
+                        fresh.encryptedEnvelopeJson != expectedEnvelopeJson
+                    ) {
+                        throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
+                    }
+                    val validBeforeWrite = synchronized(sessionLock) {
+                        !isVaultClosed &&
+                            lockAllEpoch.get() == startGlobalEpoch &&
+                            noteLockVersion(noteId).get() == startNoteVersion &&
+                            noteSessionGenerations[noteId] == activeGeneration &&
+                            sessionVault.hasActiveSession(noteId)
+                    }
+                    if (!validBeforeWrite) {
+                        throw NoteProtectionFailureException(NoteProtectionError.SessionClosed)
+                    }
+                    val updatedRows = noteDao.updateProtectedEnvelopeV1(
+                        id = noteId,
+                        expectedEnvelopeJson = expectedEnvelopeJson,
+                        newEnvelopeJson = newEnvelopeJson,
+                        folderId = resolvedFolderId,
+                        updatedAt = resolvedUpdatedAt,
+                        timeFormatted = resolvedTimeFormatted,
+                        dateCategory = resolvedDateCategory,
+                        isPinned = candidateRaw.isPinned,
+                        hasScan = resolvedHasScan,
+                        deletedAt = candidateRaw.deletedAt
+                    )
+                    if (updatedRows != 1) {
+                        throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
+                    }
+                    val validAtCommit = synchronized(sessionLock) {
+                        !isVaultClosed &&
+                            lockAllEpoch.get() == startGlobalEpoch &&
+                            noteLockVersion(noteId).get() == startNoteVersion &&
+                            noteSessionGenerations[noteId] == activeGeneration &&
+                            sessionVault.hasActiveSession(noteId)
+                    }
+                    if (!validAtCommit) {
+                        throw NoteProtectionFailureException(NoteProtectionError.SessionClosed)
+                    }
+                    fresh.copy(
+                        folderId = resolvedFolderId,
+                        updatedAt = resolvedUpdatedAt,
+                        timeFormatted = resolvedTimeFormatted,
+                        dateCategory = resolvedDateCategory,
+                        isPinned = candidateRaw.isPinned,
+                        hasScan = resolvedHasScan,
+                        deletedAt = candidateRaw.deletedAt,
+                        encryptedEnvelopeJson = newEnvelopeJson
+                    )
+                }
+            }
+        } catch (ex: NoteProtectionFailureException) {
+            return ProtectedNoteSaveOutcome.Failure(ex.error)
+        } catch (ex: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        } catch (_: Throwable) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        }
+
+        try {
+            onAfterV1SaveCommitBeforeCacheUpdateForTest?.invoke(noteId)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (_: Throwable) {
+            // Ignora falha do hook; a decisão baseia-se no estado real da sessão.
+        }
+
+        val updatedDomainNote = synchronized(sessionLock) {
+            if (isVaultClosed ||
+                lockAllEpoch.get() != startGlobalEpoch ||
+                noteLockVersion(noteId).get() != startNoteVersion ||
+                noteSessionGenerations[noteId] != activeGeneration ||
+                !sessionVault.hasActiveSession(noteId)
+            ) {
+                null
+            } else {
+                unlockedPayloads.value = unlockedPayloads.value + (noteId to updatedPayload)
+                NoteProtectionCoordinator.toDomainNote(
+                    entity = committedEntity,
+                    isUnlockedTemp = true,
+                    decryptedPayload = updatedPayload
+                )
+            }
+        } ?: return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+
+        return ProtectedNoteSaveOutcome.Success(
+            savedNote = updatedDomainNote,
+            sessionGeneration = activeGeneration
+        )
+    }
+
+    suspend fun moveNoteFolder(noteId: String, targetFolderId: String): Boolean {
+        if (noteId.isBlank() || targetFolderId == "trash" || targetFolderId == "all") return false
+        return noteMutex(noteId).withLock {
+            db.withTransaction {
+                noteDao.updateFolderId(noteId, targetFolderId) > 0
+            }
+        }
+    }
+
+    suspend fun updateNote(note: Note, bumpTimestamp: Boolean = true) {
+        noteMutex(note.id).withLock {
+            val existing = noteDao.getById(note.id)
+            if (existing != null && existing.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && existing.isLocked) {
+                saveProtectedNoteV1MutexHeld(
+                    noteId = note.id,
+                    expectedSessionGeneration = null,
+                    bumpTimestamp = bumpTimestamp,
+                    existingEntityFromCaller = existing,
+                    buildTargetNote = { _ -> note }
+                )
+                return@withLock
+            }
+            if (existing != null && existing.cryptoVersion != 0) {
+                // Ignora escrita direta em notas com cryptoVersion desconhecido.
+                return@withLock
+            }
+            if (existing == null && note.cryptoVersion != 0) {
+                // Nunca reinserir nota protegida V1/desconhecida já removida ou inexistente como texto claro.
+                return@withLock
+            }
+            val finalNote = if (bumpTimestamp) {
+                val now = Instant.now()
+                val timeFormatted = LocalDateTime.ofInstant(now, ZoneId.systemDefault()).format(TIME_FMT)
+                note.copy(
+                    updatedAt = now.toString(),
+                    timeFormatted = timeFormatted,
+                    dateCategory = "Hoje"
+                )
+            } else {
+                note
+            }
+            db.withTransaction {
+                noteDao.upsert(finalNote.toEntity())
             }
         }
     }
@@ -1046,6 +1354,12 @@ class NotesRepository @VisibleForTesting internal constructor(
     @VisibleForTesting
     internal fun hasCachedDecryptedPayloadForTest(noteId: String): Boolean =
         unlockedPayloads.value.containsKey(noteId)
+
+    @VisibleForTesting
+    internal fun getCurrentSessionGenerationForTest(noteId: String): Long? =
+        synchronized(sessionLock) {
+            if (isVaultClosed) null else noteSessionGenerations[noteId]
+        }
 
     suspend fun saveUserProfile(profile: UserProfile) {
         prefs.saveUserProfile(profile)

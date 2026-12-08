@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.AppDatabaseMigrationTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-08T20:21:53.177Z" hostname="localhost" time="8.057">
+  <properties/>
+  <testcase name="fresh install opens cleanly at Room schema v2" classname="com.example.AppDatabaseMigrationTest" time="7.334"/>
+  <testcase name="exported Room v1 and v2 schema files are present and match versions" classname="com.example.AppDatabaseMigrationTest" time="0.069"/>
+  <testcase name="real migration v1 to v2 preserves all records legacy locks attachments and column defaults" classname="com.example.AppDatabaseMigrationTest" time="0.145"/>
+  <testcase name="viewModel database builder migrates pre-existing v1 anote_voce db without data loss" classname="com.example.AppDatabaseMigrationTest" time="0.501"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

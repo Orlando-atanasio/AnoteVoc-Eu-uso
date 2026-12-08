@@ -53,8 +53,13 @@ class Etapa2B2cUiPolicyTest {
         cryptoVersion = 1
     )
 
+    private fun sampleUnsupportedCryptoNote(): Note = sampleV1UnlockedNote().copy(
+        id = "ui-unsupported-note",
+        cryptoVersion = 99
+    )
+
     @Test
-    fun `d1_v1ReadOnlyEditor_showsStickyBanner_disablesWriteControls_andAllowsSafeActions`() {
+    fun `d1_unsupportedOrClosedProtectedEditor_showsStickyBanner_disablesWriteControls_andAllowsSafeActions`() {
         var titleUpdated = false
         var bodyUpdated = false
         var formatUpdated = false
@@ -66,7 +71,7 @@ class Etapa2B2cUiPolicyTest {
         var pinToggled = false
         var movedTarget: String? = null
 
-        val note = sampleV1UnlockedNote()
+        val note = sampleUnsupportedCryptoNote()
         composeRule.setContent {
             AnoteVoceTheme(darkTheme = false) {
                 NoteEditorScreen(
@@ -102,7 +107,7 @@ class Etapa2B2cUiPolicyTest {
 
         // Banner fixo de somente leitura visível
         composeRule.onNodeWithTag("editor_v1_readonly_banner").assertIsDisplayed()
-        composeRule.onNodeWithText("Modo somente leitura — conteúdo protegido nesta versão para evitar perda de alterações.")
+        composeRule.onNodeWithText("Modo somente leitura — nota bloqueada ou versão de proteção não suportada.")
             .assertIsDisplayed()
 
         // Campos de título, corpo, checklist e células da tabela preservam conteúdo e são readOnly
@@ -131,7 +136,7 @@ class Etapa2B2cUiPolicyTest {
             .assert(notEditable)
             .assertTextEquals("10")
 
-        // Controles mutáveis de tabela não são renderizados em V1 somente leitura
+        // Controles mutáveis de tabela não são renderizados em modo somente leitura
         composeRule.onNodeWithTag("table_add_row").assertDoesNotExist()
         composeRule.onNodeWithTag("table_add_col").assertDoesNotExist()
         composeRule.onNodeWithTag("table_remove").assertDoesNotExist()
@@ -195,6 +200,66 @@ class Etapa2B2cUiPolicyTest {
         assertFalse(checklistUpdated)
         assertFalse(tableUpdated)
         assertFalse(scanUpdated)
+    }
+
+    @Test
+    fun `etapa2b3_v1UnlockedEditor_enablesEditingControls_andHidesReadOnlyBanner`() {
+        var titleUpdatedTo: String? = null
+        var bodyUpdatedTo: String? = null
+        var checklistUpdated = false
+        var tableAdded = false
+
+        val unlockedV1 = sampleV1UnlockedNote()
+        composeRule.setContent {
+            AnoteVoceTheme(darkTheme = false) {
+                NoteEditorScreen(
+                    note = unlockedV1,
+                    folderName = "Notas",
+                    movableFolders = listOf(Folder(id = "f1", name = "Arquivadas")),
+                    canUndo = true,
+                    canRedo = false,
+                    editorRevision = 0,
+                    onBack = {},
+                    onUpdateTitle = { titleUpdatedTo = it },
+                    onUpdateBodyAndSpans = { body, _, _, _, _ -> bodyUpdatedTo = body },
+                    onUpdateFormat = {},
+                    onUpdatePageBackground = {},
+                    onUpdatePageColor = {},
+                    onUpdateChecklist = { _, _ -> checklistUpdated = true },
+                    onUpdateTable = { _, _, _, _ -> tableAdded = true },
+                    onAttachScan = {},
+                    onTogglePin = {},
+                    onLockNoteWithPassword = { _, _ -> },
+                    onVerifyAndRemoveLock = { false },
+                    onDeleteNote = {},
+                    onMoveNote = {},
+                    onNewNote = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onShowToast = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("editor_v1_readonly_banner").assertDoesNotExist()
+        val editable = SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, true)
+        composeRule.onNodeWithTag("editor_title_input").assert(editable)
+        composeRule.onNodeWithTag("editor_body_input").assert(editable)
+        composeRule.onNodeWithTag("checklist_item_input_0").assert(editable)
+        composeRule.onNodeWithTag("checklist_checkbox_0").assertIsEnabled().performClick()
+        assertTrue(checklistUpdated)
+
+        composeRule.onNodeWithTag("editor_undo_button").assertIsEnabled()
+        composeRule.onNodeWithTag("toolbar_bold_button").assertIsEnabled()
+        composeRule.onNodeWithTag("toolbar_table_button").assertIsEnabled().performClick()
+        assertTrue(tableAdded)
+
+        composeRule.onNodeWithTag("editor_title_input").performTextInput(" Editado")
+        assertTrue((titleUpdatedTo ?: "").contains("Editado"))
+        composeRule.onNodeWithTag("editor_body_input").performTextInput(" Atualizado")
+        assertTrue((bodyUpdatedTo ?: "").contains("Atualizado"))
     }
 
     @Test

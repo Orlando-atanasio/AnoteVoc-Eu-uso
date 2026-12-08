@@ -823,21 +823,34 @@ class NoteMigrationIntegrationTest {
     }
 
     @Test
-    fun `21_editing metadata on unlocked V1 note preserves encrypted envelope and prevents cleartext DB leak`() = runBlocking {
+    fun `21_metadata ops preserve V1 envelope and unlocked content update reencrypts without cleartext DB leak`() = runBlocking {
         val legacy = seedLegacyLockedEntity(id = "v1-meta-safe", password = "MetaPass")
         val unlockOutcome = repository.unlockAndMigrateNote(legacy.id, "MetaPass") as NoteUnlockOutcome.Success
         val unlocked = unlockOutcome.unlockedNote
 
         val originalEntity = db.noteDao().getById(legacy.id)!!
-        repository.updateNote(unlocked.copy(isPinned = false, title = "Editado em memória", folderId = "notas"))
+        assertTrue(repository.moveNoteFolder(legacy.id, "notas"))
+        repository.togglePin(legacy.id)
 
-        val entityAfterUpdate = db.noteDao().getById(legacy.id)!!
-        assertEquals(1, entityAfterUpdate.cryptoVersion)
-        assertEquals(originalEntity.encryptedEnvelopeJson, entityAfterUpdate.encryptedEnvelopeJson)
-        assertEquals("", entityAfterUpdate.title)
-        assertEquals("", entityAfterUpdate.body)
-        assertEquals("notas", entityAfterUpdate.folderId)
-        assertFalse(entityAfterUpdate.isPinned)
+        val entityAfterMeta = db.noteDao().getById(legacy.id)!!
+        assertEquals(1, entityAfterMeta.cryptoVersion)
+        assertEquals(originalEntity.encryptedEnvelopeJson, entityAfterMeta.encryptedEnvelopeJson)
+        assertEquals("", entityAfterMeta.title)
+        assertEquals("", entityAfterMeta.body)
+        assertEquals("notas", entityAfterMeta.folderId)
+        assertFalse(entityAfterMeta.isPinned)
+
+        repository.updateNote(unlocked.copy(isPinned = false, title = "Editado em memória", folderId = "notas"))
+        val entityAfterContentEdit = db.noteDao().getById(legacy.id)!!
+        assertEquals(1, entityAfterContentEdit.cryptoVersion)
+        assertNotEquals(originalEntity.encryptedEnvelopeJson, entityAfterContentEdit.encryptedEnvelopeJson)
+        assertEquals("", entityAfterContentEdit.title)
+        assertEquals("", entityAfterContentEdit.body)
+        assertNull(entityAfterContentEdit.passwordHint)
+
+        repository.lockAllNotes()
+        val reopened = (repository.unlockAndMigrateNote(legacy.id, "MetaPass") as NoteUnlockOutcome.Success).unlockedNote
+        assertEquals("Editado em memória", reopened.title)
     }
 
     private fun waitUntilMainLooperIdle(timeoutMs: Long = 5000, condition: () -> Boolean) {
