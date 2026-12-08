@@ -75,7 +75,7 @@ class NotesRepository @VisibleForTesting internal constructor(
     private val noteLockVersions = ConcurrentHashMap<String, AtomicLong>()
     private val noteSessionGenerations = ConcurrentHashMap<String, Long>()
     private val noteSessionEnvelopeFingerprints = ConcurrentHashMap<String, String>()
-    private val inFlightCommittedFingerprints = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val inFlightCommittedFingerprints = ConcurrentHashMap<String, InFlightCommittedState>()
     private val noteOperationMutexes = ConcurrentHashMap<String, Mutex>()
 
     @Volatile
@@ -125,22 +125,35 @@ class NotesRepository @VisibleForTesting internal constructor(
         unlockedPayloads,
         unlockedLegacyIds
     ) { entities, _, legacyUnlocked ->
-        entities.map { entity ->
-            if (entity.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && entity.isLocked) {
-                val payload = resolveVerifiedV1ReadSession(entity)
-                NoteProtectionCoordinator.toDomainNote(
-                    entity = entity,
-                    isUnlockedTemp = payload != null,
-                    decryptedPayload = payload
+        val result = mutableListOf<Note>()
+
+        for (entity in entities) {
+            if (
+                entity.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 &&
+                entity.isLocked
+            ) {
+                val resolved = resolveVerifiedV1ReadSession(entity)
+                val freshEntity = resolved.entity ?: continue
+
+                result.add(
+                    NoteProtectionCoordinator.toDomainNote(
+                        entity = freshEntity,
+                        isUnlockedTemp = resolved.payload != null,
+                        decryptedPayload = resolved.payload
+                    )
                 )
             } else {
-                NoteProtectionCoordinator.toDomainNote(
-                    entity = entity,
-                    isUnlockedTemp = legacyUnlocked.contains(entity.id),
-                    decryptedPayload = null
+                result.add(
+                    NoteProtectionCoordinator.toDomainNote(
+                        entity = entity,
+                        isUnlockedTemp = legacyUnlocked.contains(entity.id),
+                        decryptedPayload = null
+                    )
                 )
             }
         }
+
+        result
     }
 
     val userProfileFlow: Flow<UserProfile> = prefs.userProfileFlow
@@ -702,11 +715,12 @@ class NotesRepository @VisibleForTesting internal constructor(
     suspend fun getNoteById(id: String): Note? {
         val entity = noteDao.getById(id) ?: return null
         return if (entity.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && entity.isLocked) {
-            val payload = resolveVerifiedV1ReadSession(entity)
+            val resolved = resolveVerifiedV1ReadSession(entity)
+            val freshEntity = resolved.entity ?: return null
             NoteProtectionCoordinator.toDomainNote(
-                entity = entity,
-                isUnlockedTemp = payload != null,
-                decryptedPayload = payload
+                entity = freshEntity,
+                isUnlockedTemp = resolved.payload != null,
+                decryptedPayload = resolved.payload
             )
         } else {
             NoteProtectionCoordinator.toDomainNote(
@@ -1027,7 +1041,11 @@ class NotesRepository @VisibleForTesting internal constructor(
         }
 
         val newEnvelopeFingerprint = computeEnvelopeFingerprint(newEnvelopeJson)
-        val inFlightMarker = activeGeneration to newEnvelopeFingerprint
+        val inFlightMarker = InFlightCommittedState(
+            generation = activeGeneration,
+            fingerprint = newEnvelopeFingerprint,
+            payload = updatedPayload
+        )
         try {
             val committedEntity: NoteEntity = try {
                 withContext(Dispatchers.IO) {
@@ -1406,6 +1424,17 @@ class NotesRepository @VisibleForTesting internal constructor(
         }
     }
 
+    private data class InFlightCommittedState(
+        val generation: Long,
+        val fingerprint: String,
+        val payload: ProtectedNotePayloadV1
+    )
+
+    private data class ResolvedV1Read(
+        val entity: NoteEntity?,
+        val payload: ProtectedNotePayloadV1?
+    )
+
     private data class VerifiedSessionSnapshot(
         val generation: Long?,
         val registeredFingerprint: String?,
@@ -1414,86 +1443,232 @@ class NotesRepository @VisibleForTesting internal constructor(
         val vaultClosed: Boolean
     )
 
-    private fun resolveVerifiedV1ReadSession(entity: NoteEntity): ProtectedNotePayloadV1? {
-        if (entity.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1 || !entity.isLocked) {
-            return null
-        }
-        val noteId = entity.id
-        val snapshot = synchronized(sessionLock) {
-            VerifiedSessionSnapshot(
-                generation = noteSessionGenerations[noteId],
-                registeredFingerprint = noteSessionEnvelopeFingerprints[noteId],
-                payload = unlockedPayloads.value[noteId],
-                hasVaultSession = sessionVault.hasActiveSession(noteId),
-                vaultClosed = isVaultClosed
-            )
-        }
-        if (snapshot.vaultClosed) {
-            return null
-        }
-        val hasAnySessionArtifact = snapshot.generation != null ||
-            snapshot.registeredFingerprint != null ||
-            snapshot.payload != null ||
-            snapshot.hasVaultSession
-        if (!hasAnySessionArtifact) {
-            return null
+    private suspend fun resolveVerifiedV1ReadSession(
+        observedEntity: NoteEntity
+    ): ResolvedV1Read {
+        val noteId = observedEntity.id
+        var latestFreshEntity: NoteEntity? = null
+
+        for (attempt in 0 until 3) {
+            // Etapa A — Captura consistente sob sessionLock (sem I/O dentro do lock)
+            val snapshot = synchronized(sessionLock) {
+                VerifiedSessionSnapshot(
+                    generation = noteSessionGenerations[noteId],
+                    registeredFingerprint = noteSessionEnvelopeFingerprints[noteId],
+                    payload = unlockedPayloads.value[noteId],
+                    hasVaultSession = sessionVault.hasActiveSession(noteId),
+                    vaultClosed = isVaultClosed
+                )
+            }
+
+            if (snapshot.vaultClosed) {
+                return ResolvedV1Read(entity = observedEntity, payload = null)
+            }
+
+            val hasAnySessionArtifact = snapshot.generation != null ||
+                snapshot.registeredFingerprint != null ||
+                snapshot.payload != null ||
+                snapshot.hasVaultSession
+            if (!hasAnySessionArtifact) {
+                return ResolvedV1Read(entity = observedEntity, payload = null)
+            }
+
+            val capturedGeneration = snapshot.generation
+            if (capturedGeneration == null || capturedGeneration <= 0L) {
+                synchronized(sessionLock) {
+                    val curGen = noteSessionGenerations[noteId]
+                    if (curGen == null || curGen <= 0L) {
+                        if (curGen != null) {
+                            noteSessionGenerations.remove(noteId)
+                        }
+                        noteSessionEnvelopeFingerprints.remove(noteId)
+                        inFlightCommittedFingerprints.remove(noteId)
+                        unlockedPayloads.value = unlockedPayloads.value - noteId
+                        sessionVault.invalidateSession(noteId)
+                    }
+                }
+                return ResolvedV1Read(entity = observedEntity, payload = null)
+            }
+
+            // Etapa B — Leitura da entidade realmente persistida (fora de sessionLock)
+            val freshEntity = withContext(Dispatchers.IO) {
+                noteDao.getById(noteId)
+            }
+            latestFreshEntity = freshEntity
+
+            if (freshEntity == null) {
+                invalidateSessionIfGenerationMatches(noteId, capturedGeneration)
+                return ResolvedV1Read(entity = null, payload = null)
+            }
+
+            if (freshEntity.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1 || !freshEntity.isLocked) {
+                invalidateSessionIfGenerationMatches(noteId, capturedGeneration)
+                return ResolvedV1Read(entity = freshEntity, payload = null)
+            }
+
+            // Etapa C — Comparação com a sessão
+            val rawEnvelope = freshEntity.encryptedEnvelopeJson
+            val freshFingerprint = if (rawEnvelope.isNullOrBlank()) null else computeEnvelopeFingerprint(rawEnvelope)
+
+            var shouldRetry = false
+            var closedVault = false
+            var matchedPayload: ProtectedNotePayloadV1? = null
+            var inFlightMatchedPayload: ProtectedNotePayloadV1? = null
+            var needsExternalInvalidation = false
+
+            synchronized(sessionLock) {
+                val currentGeneration = noteSessionGenerations[noteId]
+                val currentFingerprint = noteSessionEnvelopeFingerprints[noteId]
+                val currentPayload = unlockedPayloads.value[noteId]
+                val currentVaultActive = sessionVault.hasActiveSession(noteId)
+                val currentVaultClosed = isVaultClosed
+
+                if (currentVaultClosed) {
+                    closedVault = true
+                } else {
+                    val stateStable = currentGeneration == capturedGeneration &&
+                        currentFingerprint == snapshot.registeredFingerprint &&
+                        currentPayload == snapshot.payload &&
+                        currentVaultActive == snapshot.hasVaultSession
+
+                    if (!stateStable) {
+                        shouldRetry = true
+                    } else {
+                        val sessionCoherent = currentGeneration > 0L &&
+                            currentPayload != null &&
+                            !currentFingerprint.isNullOrBlank() &&
+                            currentVaultActive &&
+                            freshFingerprint != null
+
+                        if (sessionCoherent && freshFingerprint == currentFingerprint) {
+                            // Etapa D — Envelope corresponde à sessão
+                            matchedPayload = currentPayload
+                        } else {
+                            // Etapa E — Proteção contra commit próprio ainda não refletido no cache
+                            val inFlight = inFlightCommittedFingerprints[noteId]
+                            if (inFlight != null &&
+                                inFlight.generation == capturedGeneration &&
+                                freshFingerprint != null &&
+                                inFlight.fingerprint == freshFingerprint &&
+                                currentGeneration == capturedGeneration &&
+                                currentVaultActive &&
+                                !currentVaultClosed &&
+                                inFlightCommittedFingerprints[noteId] == inFlight
+                            ) {
+                                inFlightMatchedPayload = inFlight.payload
+                            } else {
+                                // Etapa F — Envelope alterado externamente ou artefato de sessão inconsistente
+                                needsExternalInvalidation = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (closedVault) {
+                return ResolvedV1Read(entity = freshEntity, payload = null)
+            }
+
+            if (shouldRetry) {
+                continue
+            }
+
+            if (matchedPayload != null) {
+                return ResolvedV1Read(entity = freshEntity, payload = matchedPayload)
+            }
+
+            if (inFlightMatchedPayload != null) {
+                return ResolvedV1Read(entity = freshEntity, payload = inFlightMatchedPayload)
+            }
+
+            if (needsExternalInvalidation) {
+                onBeforeConditionalReadInvalidationForTest?.invoke(noteId, capturedGeneration)
+                val stillCapturedGeneration = synchronized(sessionLock) {
+                    !isVaultClosed && noteSessionGenerations[noteId] == capturedGeneration
+                }
+                if (stillCapturedGeneration) {
+                    invalidateSessionIfGenerationMatches(noteId, capturedGeneration)
+                }
+                return ResolvedV1Read(entity = freshEntity, payload = null)
+            }
         }
 
+        // Etapa G — Estado instável após 3 tentativas
+        return ResolvedV1Read(
+            entity = latestFreshEntity ?: observedEntity,
+            payload = null
+        )
+    }
+
+    private fun hasVerifiedV1SessionForFreshEntity(entity: NoteEntity): Boolean {
+        if (entity.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1 || !entity.isLocked) {
+            return false
+        }
+        val noteId = entity.id
         val rawEnvelope = entity.encryptedEnvelopeJson
         val entityFingerprint = if (rawEnvelope.isNullOrBlank()) null else computeEnvelopeFingerprint(rawEnvelope)
 
-        val isSessionValid = snapshot.generation != null &&
-            snapshot.generation > 0L &&
-            snapshot.payload != null &&
-            !snapshot.registeredFingerprint.isNullOrBlank() &&
-            snapshot.hasVaultSession &&
-            entityFingerprint != null &&
-            entityFingerprint == snapshot.registeredFingerprint
+        val staleGenToInvalidate: Long? = synchronized(sessionLock) {
+            if (isVaultClosed) return false
+            val gen = noteSessionGenerations[noteId]
+            val registeredFingerprint = noteSessionEnvelopeFingerprints[noteId]
+            val payload = unlockedPayloads.value[noteId]
+            val hasVaultSession = sessionVault.hasActiveSession(noteId)
 
-        if (isSessionValid) {
-            val activeGeneration = snapshot.generation!!
-            return synchronized(sessionLock) {
-                if (!isVaultClosed &&
-                    noteSessionGenerations[noteId] == activeGeneration &&
-                    noteSessionEnvelopeFingerprints[noteId] == snapshot.registeredFingerprint &&
-                    sessionVault.hasActiveSession(noteId)
-                ) {
-                    unlockedPayloads.value[noteId]
-                } else {
-                    null
+            val hasAnyArtifact = gen != null ||
+                registeredFingerprint != null ||
+                payload != null ||
+                hasVaultSession
+            if (!hasAnyArtifact) {
+                return false
+            }
+
+            if (gen != null &&
+                gen > 0L &&
+                payload != null &&
+                !registeredFingerprint.isNullOrBlank() &&
+                hasVaultSession &&
+                entityFingerprint != null &&
+                entityFingerprint == registeredFingerprint
+            ) {
+                return true
+            }
+
+            val inFlight = inFlightCommittedFingerprints[noteId]
+            if (inFlight != null &&
+                gen != null &&
+                gen > 0L &&
+                inFlight.generation == gen &&
+                entityFingerprint != null &&
+                inFlight.fingerprint == entityFingerprint &&
+                hasVaultSession
+            ) {
+                return true
+            }
+
+            if (gen == null || gen <= 0L) {
+                if (gen != null) {
+                    noteSessionGenerations.remove(noteId)
                 }
+                noteSessionEnvelopeFingerprints.remove(noteId)
+                inFlightCommittedFingerprints.remove(noteId)
+                unlockedPayloads.value = unlockedPayloads.value - noteId
+                sessionVault.invalidateSession(noteId)
+                null
+            } else {
+                gen
             }
         }
 
-        val inFlightCommit = inFlightCommittedFingerprints[noteId]
-        if (inFlightCommit != null &&
-            snapshot.generation != null &&
-            inFlightCommit.first == snapshot.generation &&
-            entityFingerprint != null &&
-            inFlightCommit.second == entityFingerprint
-        ) {
-            return null
+        if (staleGenToInvalidate != null) {
+            invalidateSessionIfGenerationMatches(noteId, staleGenToInvalidate)
         }
-
-        val staleGeneration = snapshot.generation
-        if (staleGeneration != null && staleGeneration > 0L) {
-            onBeforeConditionalReadInvalidationForTest?.invoke(noteId, staleGeneration)
-            invalidateSessionIfGenerationMatches(noteId, staleGeneration)
-        } else {
-            synchronized(sessionLock) {
-                if (noteSessionGenerations[noteId] == null) {
-                    noteSessionEnvelopeFingerprints.remove(noteId)
-                    unlockedPayloads.value = unlockedPayloads.value - noteId
-                    sessionVault.invalidateSession(noteId)
-                }
-            }
-        }
-        return null
+        return false
     }
 
     private fun isNoteUnlockedInMemory(entity: NoteEntity): Boolean =
         if (entity.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && entity.isLocked) {
-            resolveVerifiedV1ReadSession(entity) != null
+            hasVerifiedV1SessionForFreshEntity(entity)
         } else {
             unlockedLegacyIds.value.contains(entity.id)
         }
@@ -1515,6 +1690,15 @@ class NotesRepository @VisibleForTesting internal constructor(
     internal fun getSessionEnvelopeFingerprintForTest(noteId: String): String? =
         synchronized(sessionLock) {
             if (isVaultClosed) null else noteSessionEnvelopeFingerprints[noteId]
+        }
+
+    @VisibleForTesting
+    internal suspend fun getPersistedEnvelopeFingerprintForTest(noteId: String): String? =
+        withContext(Dispatchers.IO) {
+            noteDao.getById(noteId)
+                ?.encryptedEnvelopeJson
+                ?.takeIf { it.isNotBlank() }
+                ?.let { computeEnvelopeFingerprint(it) }
         }
 
     suspend fun saveUserProfile(profile: UserProfile) {

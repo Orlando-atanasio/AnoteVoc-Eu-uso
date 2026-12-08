@@ -1,9 +1,12 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.database.sqlite.SQLiteException
 import android.os.Looper
+import androidx.room.MultiInstanceInvalidationService
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
@@ -49,6 +52,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
@@ -57,6 +61,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -68,9 +73,16 @@ class Etapa2B3ProtectedEditingTest {
     private lateinit var vault: NoteSessionVault
     private lateinit var repository: NotesRepository
 
+    @OptIn(androidx.room.ExperimentalRoomApi::class)
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        val invalidationService = Robolectric.buildService(MultiInstanceInvalidationService::class.java).create().get()
+        val invalidationIntent = Intent(context, MultiInstanceInvalidationService::class.java)
+        val invalidationBinder = invalidationService.onBind(invalidationIntent)
+        val invalidationComponent = ComponentName(context, MultiInstanceInvalidationService::class.java)
+        Shadows.shadowOf(context as Application)
+            .setComponentNameAndServiceForBindService(invalidationComponent, invalidationBinder)
         context.deleteDatabase("anote_voce.db")
         context.deleteDatabase("etapa2b3_wal_race.db")
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
@@ -688,7 +700,10 @@ class Etapa2B3ProtectedEditingTest {
                 vm.viewMode.value == ViewMode.NOTES_LIST && vm.toastMessage.value != null
             }
 
-            assertEquals(NoteProtectionError.SessionClosed.userMessage, vm.toastMessage.value)
+            assertEquals(
+                "A sessão protegida foi encerrada ou a nota foi atualizada em outra operação. Desbloqueie novamente antes de editar.",
+                vm.toastMessage.value
+            )
             assertEquals(ViewMode.NOTES_LIST, vm.viewMode.value)
             assertNull(vm.currentNote.value)
             assertFalse(vm.hasBodyHistoryForTest())
@@ -1418,57 +1433,80 @@ class Etapa2B3ProtectedEditingTest {
                 vm.viewMode.value == ViewMode.NOTE_EDITOR && vm.currentNote.value?.isUnlockedTemp == true
             }
 
-            // Outro repositório independente altera o envelope no mesmo arquivo SQLite
+            // Outro repositório independente em outra instância Room com invalidação multi-instância
             val repoVm = vm.getRepositoryForTest()
             val dbExternal = Room.databaseBuilder(app, AppDatabase::class.java, "anote_voce.db")
                 .addMigrations(AppDatabase.MIGRATION_1_2)
+                .enableMultiInstanceInvalidation()
                 .allowMainThreadQueries()
                 .build()
             val vaultExternal = NoteSessionVault(trackRetiredBuffersForTest = true)
             val repoExternal = NotesRepository(app, dbExternal, prefs, vaultExternal)
             try {
-                runBlocking {
-                    val uExt = repoExternal.unlockAndMigrateNote(noteId, "SenhaVm!G3") as NoteUnlockOutcome.Success
+                // Garante abertura de dbExternal e conclusão do bind do serviço multi-instância no MainLooper
+                val uExt = runBlocking(Dispatchers.IO) {
+                    repoExternal.unlockAndMigrateNote(noteId, "SenhaVm!G3") as NoteUnlockOutcome.Success
+                }
+                waitUntilMainLooperIdle(1_500) { false }
+
+                runBlocking(Dispatchers.IO) {
                     val extSave = repoExternal.editProtectedNoteV1(noteId, uExt.sessionGeneration) {
                         it.copy(title = "Editado Externamente")
                     }
                     assertTrue(extSave is ProtectedNoteSaveOutcome.Success)
+                    assertTrue(repoExternal.togglePin(noteId))
                 }
+
+                // Aguardar propagação multi-instância e encerramento automático seguro no ViewModel
+                val expectedToast =
+                    "A sessão protegida foi encerrada ou a nota foi atualizada em outra operação. Desbloqueie novamente antes de editar."
+                waitUntilMainLooperIdle(15_000) {
+                    val vmNote = vm.notes.value.firstOrNull { it.id == noteId }
+                    vmNote != null &&
+                        vmNote.isPinned &&
+                        vmNote.isV1ProtectedClosed &&
+                        vm.viewMode.value == ViewMode.NOTES_LIST &&
+                        vm.currentNoteId.value == null &&
+                        vm.currentNote.value == null &&
+                        !vm.hasBodyHistoryForTest() &&
+                        !repoVm.isSessionActiveForNote(noteId) &&
+                        vm.toastMessage.value == expectedToast
+                }
+
+                assertEquals(expectedToast, vm.toastMessage.value)
+                assertEquals(ViewMode.NOTES_LIST, vm.viewMode.value)
+                assertNull(vm.currentNoteId.value)
+                assertNull(vm.currentNote.value)
+                assertFalse(vm.hasBodyHistoryForTest())
+                assertFalse(repoVm.isSessionActiveForNote(noteId))
+                assertFalse(vm.getSessionVaultForTest().hasActiveSession(noteId))
+                assertNull(repoVm.getSessionEnvelopeFingerprintForTest(noteId))
+                assertFalse(repoVm.hasCachedDecryptedPayloadForTest(noteId))
+
+                // Novo desbloqueio pelo fluxo do usuário recupera o conteúdo atualizado por A e metadados
+                val closedInVm = vm.notes.value.first { it.id == noteId }
+                assertEquals("", closedInVm.title)
+                assertEquals("", closedInVm.body)
+                assertTrue(closedInVm.isPinned)
+                assertTrue(closedInVm.isV1ProtectedClosed)
+
+                vm.openNote(closedInVm)
+                vm.submitUnlockPendingNote("SenhaVm!G3")
+                waitUntilMainLooperIdle(15_000) {
+                    vm.viewMode.value == ViewMode.NOTE_EDITOR && vm.currentNote.value?.isUnlockedTemp == true
+                }
+                assertEquals("Editado Externamente", vm.currentNote.value?.title)
+                assertEquals("Corpo Inicial VM", vm.currentNote.value?.body)
+                assertTrue(vm.currentNote.value?.isPinned == true)
+                assertTrue(repoVm.isSessionActiveForNote(noteId))
+                val sessionFp = repoVm.getSessionEnvelopeFingerprintForTest(noteId)
+                val persistedFp = runBlocking { repoVm.getPersistedEnvelopeFingerprintForTest(noteId) }
+                assertNotNull(sessionFp)
+                assertEquals(persistedFp, sessionFp)
             } finally {
                 runCatching { vaultExternal.close() }
                 runCatching { dbExternal.close() }
             }
-
-            // Usuário tenta editar no ViewModel com sessão divergente -> deve fechar editor, limpar histórico e exigir novo desbloqueio
-            vm.updateNoteBodyAndSpans(noteId, "Corpo Obsoleto no VM", null)
-            waitUntilMainLooperIdle(12_000) {
-                vm.viewMode.value == ViewMode.NOTES_LIST &&
-                    vm.toastMessage.value != null &&
-                    vm.notes.value.firstOrNull { it.id == noteId }?.isV1ProtectedClosed == true
-            }
-
-            assertEquals(
-                "Os dados protegidos foram alterados em outra sessão. Desbloqueie a nota novamente.",
-                vm.toastMessage.value
-            )
-            assertEquals(ViewMode.NOTES_LIST, vm.viewMode.value)
-            assertNull(vm.currentNoteId.value)
-            assertNull(vm.currentNote.value)
-            assertFalse(vm.hasBodyHistoryForTest())
-            assertFalse(repoVm.isSessionActiveForNote(noteId))
-            assertFalse(vm.getSessionVaultForTest().hasActiveSession(noteId))
-            assertNull(repoVm.getSessionEnvelopeFingerprintForTest(noteId))
-            assertFalse(repoVm.hasCachedDecryptedPayloadForTest(noteId))
-
-            // Novo desbloqueio pelo fluxo do usuário recupera o conteúdo salvo externamente
-            val closedInVm = vm.notes.value.first { it.id == noteId }
-            assertEquals("", closedInVm.title)
-            vm.openNote(closedInVm)
-            vm.submitUnlockPendingNote("SenhaVm!G3")
-            waitUntilMainLooperIdle(15_000) {
-                vm.viewMode.value == ViewMode.NOTE_EDITOR && vm.currentNote.value?.isUnlockedTemp == true
-            }
-            assertEquals("Editado Externamente", vm.currentNote.value?.title)
         } finally {
             vm.clearForTest()
         }
@@ -1803,6 +1841,127 @@ class Etapa2B3ProtectedEditingTest {
         } finally {
             runCatching { vaultA.close() }
             runCatching { vaultB.close() }
+        }
+    }
+
+    @Test
+    fun `H5_multiInstanceInvalidation propagates external V1 envelope update to another Room instance`() = runBlocking {
+        val dbName = "etapa2b3_h5_multi.db"
+        context.deleteDatabase(dbName)
+        val dbA = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .enableMultiInstanceInvalidation()
+            .allowMainThreadQueries()
+            .build()
+        val dbB = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .enableMultiInstanceInvalidation()
+            .allowMainThreadQueries()
+            .build()
+        val vaultA = NoteSessionVault(trackRetiredBuffersForTest = true)
+        val vaultB = NoteSessionVault(trackRetiredBuffersForTest = true)
+        val repoA = NotesRepository(context, dbA, prefs, vaultA)
+        val repoB = NotesRepository(context, dbB, prefs, vaultB)
+        var collectorJob: kotlinx.coroutines.Job? = null
+        try {
+            dbA.folderDao().insertAll(
+                listOf(
+                    FolderEntity(id = "all", name = "Todas no Meu Phone", isSystemRoot = true, sortOrder = 0),
+                    FolderEntity(id = "notas", name = "Notas", sortOrder = 1)
+                )
+            )
+            val noteId = "h5-multi-room"
+            val pass = "PassH5!Multi"
+            val salt = LockUtils.generateSalt()
+            val hash = LockUtils.hashPassword(pass, salt)
+            dbA.noteDao().upsert(
+                NoteEntity(
+                    id = noteId,
+                    folderId = "notas",
+                    title = "Título Inicial H5",
+                    body = "Corpo Original H5 Preserved",
+                    updatedAt = "2026-12-08T10:00:00Z",
+                    timeFormatted = "10:00",
+                    dateCategory = "Hoje",
+                    isPinned = false,
+                    isLocked = true,
+                    lockSalt = salt,
+                    lockHash = hash,
+                    passwordHint = "Dica H5",
+                    cryptoVersion = 0
+                )
+            )
+
+            // 7-8. Desbloqueia e migra em A; depois desbloqueia mesma nota em B
+            val uA = repoA.unlockAndMigrateNote(noteId, pass) as NoteUnlockOutcome.Success
+            assertTrue(uA.migratedFromLegacy)
+            val uB = repoB.unlockAndMigrateNote(noteId, pass) as NoteUnlockOutcome.Success
+            assertFalse(uB.migratedFromLegacy)
+
+            // 9. Coletor real de dbB.noteDao().observeAll()
+            val initialBSawNote = CompletableDeferred<Unit>()
+            val expectedEnvelopeRef = AtomicReference<String?>(null)
+            val observedEntities = CopyOnWriteArrayList<NoteEntity>()
+            val updatedSeenInB = CompletableDeferred<NoteEntity>()
+            collectorJob = launch(Dispatchers.Default) {
+                dbB.noteDao().observeAll().collect { entities ->
+                    val found = entities.firstOrNull { it.id == noteId } ?: return@collect
+                    observedEntities.add(found)
+                    if (!initialBSawNote.isCompleted) {
+                        initialBSawNote.complete(Unit)
+                    }
+                    val target = expectedEnvelopeRef.get()
+                    if (target != null && found.encryptedEnvelopeJson == target) {
+                        updatedSeenInB.complete(found)
+                    }
+                }
+            }
+            withTimeout(10_000L) { initialBSawNote.await() }
+            // Permite conclusão do bind do serviço de invalidação multi-instância no MainLooper do Robolectric
+            waitUntilMainLooperIdle(1_500) { false }
+
+            // 10-12. A altera título por editProtectedNoteV1 e captura novo envelope persistido
+            val saveA = repoA.editProtectedNoteV1(noteId, uA.sessionGeneration) { cur ->
+                cur.copy(title = "Título Propagado H5")
+            }
+            assertTrue(saveA is ProtectedNoteSaveOutcome.Success)
+            val newEnvelope = dbA.noteDao().getById(noteId)!!.encryptedEnvelopeJson!!
+            expectedEnvelopeRef.set(newEnvelope)
+            observedEntities.firstOrNull { it.encryptedEnvelopeJson == newEnvelope }?.let {
+                updatedSeenInB.complete(it)
+            }
+
+            // 13. Aguarda emissão real de observeAll() no banco B contendo o novo envelope
+            waitUntilMainLooperIdle(10_000) {
+                updatedSeenInB.isCompleted || observedEntities.any { it.encryptedEnvelopeJson == newEnvelope }
+            }
+            val emittedInB = observedEntities.firstOrNull { it.encryptedEnvelopeJson == newEnvelope }
+                ?: withTimeout(5_000L) { updatedSeenInB.await() }
+            assertEquals(newEnvelope, emittedInB.encryptedEnvelopeJson)
+
+            // 14-15. B não apresenta payload antigo e invalida sessão B
+            val noteInB = repoB.notesFlow.first().first { it.id == noteId }
+            assertTrue(noteInB.isV1ProtectedClosed)
+            assertFalse(noteInB.isUnlockedTemp)
+            assertEquals("", noteInB.title)
+            assertEquals("", noteInB.body)
+            assertFalse(repoB.isSessionActiveForNote(noteId))
+            assertFalse(vaultB.hasActiveSession(noteId))
+            assertNull(repoB.getSessionEnvelopeFingerprintForTest(noteId))
+            assertFalse(repoB.hasCachedDecryptedPayloadForTest(noteId))
+            assertTrue(vaultB.isOwnedKeyBufferZeroedForTest(noteId))
+
+            // 16-18. Novo desbloqueio em B recupera novo título e corpo original integral
+            val uB2 = repoB.unlockAndMigrateNote(noteId, pass) as NoteUnlockOutcome.Success
+            assertEquals("Título Propagado H5", uB2.unlockedNote.title)
+            assertEquals("Corpo Original H5 Preserved", uB2.unlockedNote.body)
+        } finally {
+            runCatching { collectorJob?.cancel() }
+            runCatching { vaultA.close() }
+            runCatching { vaultB.close() }
+            runCatching { dbA.close() }
+            runCatching { dbB.close() }
+            context.deleteDatabase(dbName)
         }
     }
 }

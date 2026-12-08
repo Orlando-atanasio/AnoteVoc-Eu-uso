@@ -74,6 +74,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         "anote_voce.db"
     )
         .addMigrations(AppDatabase.MIGRATION_1_2)
+        .enableMultiInstanceInvalidation()
         .build()
 
     private val prefs = NotesPreferences(application)
@@ -184,7 +185,16 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         editMutationSequences.computeIfAbsent(noteId) { AtomicLong(0L) }
 
     val currentNote: StateFlow<Note?> = combine(notes, _currentNoteId, _activeFallbackNote) { list, id, fallback ->
-        if (id == null) null else fallback?.takeIf { it.id == id } ?: list.firstOrNull { it.id == id }
+        if (id == null) {
+            null
+        } else {
+            val fromFlow = list.firstOrNull { it.id == id }
+            if (fromFlow != null && fromFlow.isV1ProtectedClosed) {
+                fromFlow
+            } else {
+                fallback?.takeIf { it.id == id } ?: fromFlow
+            }
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val currentFolder: StateFlow<Folder> = combine(folders, _currentFolderId) { list, fid ->
@@ -206,6 +216,24 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             repository.initializeIfNeeded()
+        }
+        viewModelScope.launch {
+            notes.collect { currentNotes ->
+                val noteId = _currentNoteId.value ?: return@collect
+                val expectedGeneration = activeV1SessionGenerations[noteId] ?: return@collect
+                val persistedNote = currentNotes.firstOrNull { it.id == noteId } ?: return@collect
+                if (
+                    persistedNote.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 &&
+                    persistedNote.isLocked &&
+                    persistedNote.isV1ProtectedClosed
+                ) {
+                    showToast(PROTECTED_SESSION_LOST_MESSAGE)
+                    closeProtectedEditorOnSessionLoss(
+                        noteId = noteId,
+                        expectedGen = expectedGeneration
+                    )
+                }
+            }
         }
         resetAutoLockTimer()
     }
@@ -561,13 +589,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         expectedGen: Long?,
         error: NoteProtectionError
     ) {
-        if (error == NoteProtectionError.ConcurrentModification) {
-            showToast("Os dados protegidos foram alterados em outra sessão. Desbloqueie a nota novamente.")
+        if (error == NoteProtectionError.ConcurrentModification || error == NoteProtectionError.SessionClosed) {
+            showToast(PROTECTED_SESSION_LOST_MESSAGE)
             closeProtectedEditorOnSessionLoss(noteId, expectedGen)
             return
         }
         showToast(error.userMessage)
-        if (error == NoteProtectionError.SessionClosed || error == NoteProtectionError.NoteNotFound) {
+        if (error == NoteProtectionError.NoteNotFound) {
             closeProtectedEditorOnSessionLoss(noteId, expectedGen)
             return
         }
@@ -1279,6 +1307,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private const val PROTECTED_SESSION_LOST_MESSAGE =
+            "A sessão protegida foi encerrada ou a nota foi atualizada em outra operação. Desbloqueie novamente antes de editar."
+
         fun daysUntilPurge(deletedAt: String?): Int {
             if (deletedAt.isNullOrBlank()) return 30
             val deleted = runCatching { Instant.parse(deletedAt) }.getOrNull() ?: return 30
