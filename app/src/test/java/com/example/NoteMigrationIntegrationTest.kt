@@ -830,7 +830,7 @@ class NoteMigrationIntegrationTest {
 
         val originalEntity = db.noteDao().getById(legacy.id)!!
         assertTrue(repository.moveNoteFolder(legacy.id, "notas"))
-        repository.togglePin(legacy.id)
+        assertTrue(repository.togglePin(legacy.id))
 
         val entityAfterMeta = db.noteDao().getById(legacy.id)!!
         assertEquals(1, entityAfterMeta.cryptoVersion)
@@ -840,10 +840,22 @@ class NoteMigrationIntegrationTest {
         assertEquals("notas", entityAfterMeta.folderId)
         assertFalse(entityAfterMeta.isPinned)
 
-        repository.updateNote(unlocked.copy(isPinned = false, title = "Editado em memória", folderId = "notas"))
+        // updateNote por snapshot não deve alterar nota V1
+        repository.updateNote(unlocked.copy(isPinned = true, title = "Ignorado", folderId = "outra"))
+        assertEquals(originalEntity.encryptedEnvelopeJson, db.noteDao().getById(legacy.id)!!.encryptedEnvelopeJson)
+
+        val editRes = repository.editProtectedNoteV1(
+            noteId = legacy.id,
+            expectedSessionGeneration = unlockOutcome.sessionGeneration
+        ) { current ->
+            current.copy(title = "Editado em memória")
+        }
+        assertTrue(editRes is com.example.utils.ProtectedNoteSaveOutcome.Success)
         val entityAfterContentEdit = db.noteDao().getById(legacy.id)!!
         assertEquals(1, entityAfterContentEdit.cryptoVersion)
         assertNotEquals(originalEntity.encryptedEnvelopeJson, entityAfterContentEdit.encryptedEnvelopeJson)
+        assertEquals("notas", entityAfterContentEdit.folderId)
+        assertFalse(entityAfterContentEdit.isPinned)
         assertEquals("", entityAfterContentEdit.title)
         assertEquals("", entityAfterContentEdit.body)
         assertNull(entityAfterContentEdit.passwordHint)

@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -73,6 +74,7 @@ class NotesRepository @VisibleForTesting internal constructor(
     private val nextSessionGeneration = AtomicLong(0L)
     private val noteLockVersions = ConcurrentHashMap<String, AtomicLong>()
     private val noteSessionGenerations = ConcurrentHashMap<String, Long>()
+    private val noteSessionEnvelopeFingerprints = ConcurrentHashMap<String, String>()
     private val noteOperationMutexes = ConcurrentHashMap<String, Mutex>()
 
     @Volatile
@@ -502,6 +504,11 @@ class NotesRepository @VisibleForTesting internal constructor(
         migratedFromLegacy: Boolean
     ): NoteUnlockOutcome {
         val noteId = committedEntity.id
+        val rawEnvelope = committedEntity.encryptedEnvelopeJson
+        if (rawEnvelope.isNullOrBlank()) {
+            return NoteUnlockOutcome.Failure(NoteProtectionError.InvalidEnvelope)
+        }
+        val envelopeFingerprint = computeEnvelopeFingerprint(rawEnvelope)
         val sessionGeneration: Long
         synchronized(sessionLock) {
             if (isVaultClosed ||
@@ -525,6 +532,7 @@ class NotesRepository @VisibleForTesting internal constructor(
 
             sessionGeneration = nextSessionGeneration.incrementAndGet()
             noteSessionGenerations[noteId] = sessionGeneration
+            noteSessionEnvelopeFingerprints[noteId] = envelopeFingerprint
             unlockedPayloads.value = unlockedPayloads.value + (noteId to payload)
             unlockedLegacyIds.value = unlockedLegacyIds.value - noteId
         }
@@ -539,6 +547,19 @@ class NotesRepository @VisibleForTesting internal constructor(
             migratedFromLegacy = migratedFromLegacy,
             sessionGeneration = sessionGeneration
         )
+    }
+
+    private fun computeEnvelopeFingerprint(envelopeJson: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(envelopeJson.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(digest.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hex)
     }
 
     suspend fun verifyAndRemoveNoteLock(noteId: String, password: String): Boolean =
@@ -857,6 +878,7 @@ class NotesRepository @VisibleForTesting internal constructor(
     ): ProtectedNoteSaveOutcome {
         val activeGeneration: Long
         val currentPayload: ProtectedNotePayloadV1
+        val expectedSessionFingerprint: String
         val startGlobalEpoch: Long
         val startNoteVersion: Long
         synchronized(sessionLock) {
@@ -865,7 +887,12 @@ class NotesRepository @VisibleForTesting internal constructor(
             }
             val gen = noteSessionGenerations[noteId]
             val payload = unlockedPayloads.value[noteId]
-            if (gen == null || payload == null || !sessionVault.hasActiveSession(noteId)) {
+            val fingerprint = noteSessionEnvelopeFingerprints[noteId]
+            if (gen == null ||
+                payload == null ||
+                fingerprint.isNullOrBlank() ||
+                !sessionVault.hasActiveSession(noteId)
+            ) {
                 return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
             }
             if (expectedSessionGeneration != null && gen != expectedSessionGeneration) {
@@ -873,6 +900,7 @@ class NotesRepository @VisibleForTesting internal constructor(
             }
             activeGeneration = gen
             currentPayload = payload
+            expectedSessionFingerprint = fingerprint
             startGlobalEpoch = lockAllEpoch.get()
             startNoteVersion = noteLockVersion(noteId).get()
         }
@@ -903,6 +931,21 @@ class NotesRepository @VisibleForTesting internal constructor(
             return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.InvalidEnvelope)
         }
 
+        val dbFingerprint = computeEnvelopeFingerprint(expectedEnvelopeJson)
+        if (dbFingerprint != expectedSessionFingerprint) {
+            invalidateSessionIfGenerationMatches(noteId, activeGeneration)
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.ConcurrentModification)
+        }
+
+        try {
+            val parsed = CryptoManager.parseEncryptedNoteEnvelopeJson(expectedEnvelopeJson)
+            CryptoManager.validateEncryptedNoteEnvelope(parsed)
+        } catch (_: com.example.utils.CryptoException.UnsupportedCryptoVersionException) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.UnsupportedCryptoVersion)
+        } catch (_: com.example.utils.CryptoException) {
+            return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.InvalidEnvelope)
+        }
+
         val currentDomainNote = NoteProtectionCoordinator.toDomainNote(
             entity = initialEntity,
             isUnlockedTemp = true,
@@ -920,9 +963,6 @@ class NotesRepository @VisibleForTesting internal constructor(
         } else {
             Triple(initialEntity.updatedAt, initialEntity.timeFormatted, initialEntity.dateCategory)
         }
-        val resolvedFolderId = candidateRaw.folderId.takeIf {
-            it.isNotBlank() && it != "all" && it != "trash"
-        } ?: initialEntity.folderId
         val resolvedHasScan = candidateRaw.hasScan || !candidateRaw.scanDataUrl.isNullOrBlank()
         val updatedPayload = NoteProtectionCoordinator.payloadFromDomainNote(
             candidateRaw.copy(hasScan = resolvedHasScan)
@@ -943,6 +983,7 @@ class NotesRepository @VisibleForTesting internal constructor(
                 lockAllEpoch.get() == startGlobalEpoch &&
                 noteLockVersion(noteId).get() == startNoteVersion &&
                 noteSessionGenerations[noteId] == activeGeneration &&
+                noteSessionEnvelopeFingerprints[noteId] == expectedSessionFingerprint &&
                 sessionVault.hasActiveSession(noteId)
         }
         if (!stillActiveBeforeEncrypt) {
@@ -988,11 +1029,13 @@ class NotesRepository @VisibleForTesting internal constructor(
                     onInsideV1SaveTransactionBeforeWriteForTest?.invoke(noteId)
                     val fresh = noteDao.getById(noteId)
                         ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+                    val freshEnvelope = fresh.encryptedEnvelopeJson
                     if (!fresh.isLocked ||
                         fresh.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1 ||
                         fresh.lockSalt != null ||
                         fresh.lockHash != null ||
-                        fresh.encryptedEnvelopeJson != expectedEnvelopeJson
+                        freshEnvelope != expectedEnvelopeJson ||
+                        computeEnvelopeFingerprint(freshEnvelope) != expectedSessionFingerprint
                     ) {
                         throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
                     }
@@ -1001,6 +1044,7 @@ class NotesRepository @VisibleForTesting internal constructor(
                             lockAllEpoch.get() == startGlobalEpoch &&
                             noteLockVersion(noteId).get() == startNoteVersion &&
                             noteSessionGenerations[noteId] == activeGeneration &&
+                            noteSessionEnvelopeFingerprints[noteId] == expectedSessionFingerprint &&
                             sessionVault.hasActiveSession(noteId)
                     }
                     if (!validBeforeWrite) {
@@ -1010,13 +1054,10 @@ class NotesRepository @VisibleForTesting internal constructor(
                         id = noteId,
                         expectedEnvelopeJson = expectedEnvelopeJson,
                         newEnvelopeJson = newEnvelopeJson,
-                        folderId = resolvedFolderId,
                         updatedAt = resolvedUpdatedAt,
                         timeFormatted = resolvedTimeFormatted,
                         dateCategory = resolvedDateCategory,
-                        isPinned = candidateRaw.isPinned,
-                        hasScan = resolvedHasScan,
-                        deletedAt = candidateRaw.deletedAt
+                        hasScan = resolvedHasScan
                     )
                     if (updatedRows != 1) {
                         throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
@@ -1026,24 +1067,25 @@ class NotesRepository @VisibleForTesting internal constructor(
                             lockAllEpoch.get() == startGlobalEpoch &&
                             noteLockVersion(noteId).get() == startNoteVersion &&
                             noteSessionGenerations[noteId] == activeGeneration &&
+                            noteSessionEnvelopeFingerprints[noteId] == expectedSessionFingerprint &&
                             sessionVault.hasActiveSession(noteId)
                     }
                     if (!validAtCommit) {
                         throw NoteProtectionFailureException(NoteProtectionError.SessionClosed)
                     }
                     fresh.copy(
-                        folderId = resolvedFolderId,
                         updatedAt = resolvedUpdatedAt,
                         timeFormatted = resolvedTimeFormatted,
                         dateCategory = resolvedDateCategory,
-                        isPinned = candidateRaw.isPinned,
                         hasScan = resolvedHasScan,
-                        deletedAt = candidateRaw.deletedAt,
                         encryptedEnvelopeJson = newEnvelopeJson
                     )
                 }
             }
         } catch (ex: NoteProtectionFailureException) {
+            if (ex.error == NoteProtectionError.ConcurrentModification) {
+                invalidateSessionIfGenerationMatches(noteId, activeGeneration)
+            }
             return ProtectedNoteSaveOutcome.Failure(ex.error)
         } catch (ex: CancellationException) {
             currentCoroutineContext().ensureActive()
@@ -1060,6 +1102,7 @@ class NotesRepository @VisibleForTesting internal constructor(
             // Ignora falha do hook; a decisão baseia-se no estado real da sessão.
         }
 
+        val newEnvelopeFingerprint = computeEnvelopeFingerprint(newEnvelopeJson)
         val updatedDomainNote = synchronized(sessionLock) {
             if (isVaultClosed ||
                 lockAllEpoch.get() != startGlobalEpoch ||
@@ -1070,6 +1113,7 @@ class NotesRepository @VisibleForTesting internal constructor(
                 null
             } else {
                 unlockedPayloads.value = unlockedPayloads.value + (noteId to updatedPayload)
+                noteSessionEnvelopeFingerprints[noteId] = newEnvelopeFingerprint
                 NoteProtectionCoordinator.toDomainNote(
                     entity = committedEntity,
                     isUnlockedTemp = true,
@@ -1096,18 +1140,8 @@ class NotesRepository @VisibleForTesting internal constructor(
     suspend fun updateNote(note: Note, bumpTimestamp: Boolean = true) {
         noteMutex(note.id).withLock {
             val existing = noteDao.getById(note.id)
-            if (existing != null && existing.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && existing.isLocked) {
-                saveProtectedNoteV1MutexHeld(
-                    noteId = note.id,
-                    expectedSessionGeneration = null,
-                    bumpTimestamp = bumpTimestamp,
-                    existingEntityFromCaller = existing,
-                    buildTargetNote = { _ -> note }
-                )
-                return@withLock
-            }
             if (existing != null && existing.cryptoVersion != 0) {
-                // Ignora escrita direta em notas com cryptoVersion desconhecido.
+                // Notas V1 ou com versão criptográfica desconhecida não aceitam sobrescrita integral por snapshot.
                 return@withLock
             }
             if (existing == null && note.cryptoVersion != 0) {
@@ -1227,11 +1261,11 @@ class NotesRepository @VisibleForTesting internal constructor(
         }
     }
 
-    suspend fun togglePin(id: String) {
-        noteMutex(id).withLock {
+    suspend fun togglePin(id: String): Boolean {
+        if (id.isBlank()) return false
+        return noteMutex(id).withLock {
             db.withTransaction {
-                val existing = noteDao.getById(id) ?: return@withTransaction
-                noteDao.upsert(existing.copy(isPinned = !existing.isPinned))
+                noteDao.togglePinned(id) > 0
             }
         }
     }
@@ -1296,6 +1330,7 @@ class NotesRepository @VisibleForTesting internal constructor(
         lockAllEpoch.incrementAndGet()
         synchronized(sessionLock) {
             noteSessionGenerations.clear()
+            noteSessionEnvelopeFingerprints.clear()
             unlockedLegacyIds.value = emptySet()
             unlockedPayloads.value = emptyMap()
             sessionVault.invalidateAll()
@@ -1307,6 +1342,7 @@ class NotesRepository @VisibleForTesting internal constructor(
         synchronized(sessionLock) {
             isVaultClosed = true
             noteSessionGenerations.clear()
+            noteSessionEnvelopeFingerprints.clear()
             unlockedLegacyIds.value = emptySet()
             unlockedPayloads.value = emptyMap()
             sessionVault.close()
@@ -1316,17 +1352,30 @@ class NotesRepository @VisibleForTesting internal constructor(
     fun isSessionActiveForNote(noteId: String): Boolean {
         synchronized(sessionLock) {
             if (isVaultClosed) return false
-            val activeV1 = unlockedPayloads.value.containsKey(noteId) && sessionVault.hasActiveSession(noteId)
+            val activeV1 = unlockedPayloads.value.containsKey(noteId) &&
+                !noteSessionEnvelopeFingerprints[noteId].isNullOrBlank() &&
+                sessionVault.hasActiveSession(noteId)
             val activeLegacy = unlockedLegacyIds.value.contains(noteId)
             return activeV1 || activeLegacy
         }
     }
 
-    fun lockNoteIfSessionMatches(noteId: String, expectedSessionGeneration: Long): Boolean {
+    fun lockNoteIfSessionMatches(noteId: String, expectedSessionGeneration: Long): Boolean =
+        invalidateSessionIfGenerationMatches(noteId, expectedSessionGeneration)
+
+    private fun invalidateSessionIfGenerationMatches(
+        noteId: String,
+        expectedSessionGeneration: Long
+    ): Boolean {
         synchronized(sessionLock) {
             if (expectedSessionGeneration <= 0L) return false
             if (noteSessionGenerations[noteId] != expectedSessionGeneration) return false
-            invalidateSessionLocked(noteId)
+            noteLockVersion(noteId).incrementAndGet()
+            noteSessionGenerations.remove(noteId)
+            noteSessionEnvelopeFingerprints.remove(noteId)
+            unlockedLegacyIds.value = unlockedLegacyIds.value - noteId
+            unlockedPayloads.value = unlockedPayloads.value - noteId
+            sessionVault.invalidateSession(noteId)
             return true
         }
     }
@@ -1335,6 +1384,7 @@ class NotesRepository @VisibleForTesting internal constructor(
         noteLockVersion(id).incrementAndGet()
         synchronized(sessionLock) {
             noteSessionGenerations.remove(id)
+            noteSessionEnvelopeFingerprints.remove(id)
             unlockedLegacyIds.value = unlockedLegacyIds.value - id
             unlockedPayloads.value = unlockedPayloads.value - id
             sessionVault.invalidateSession(id)
@@ -1343,7 +1393,9 @@ class NotesRepository @VisibleForTesting internal constructor(
 
     private fun isNoteUnlockedInMemory(entity: NoteEntity): Boolean =
         if (entity.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && entity.isLocked) {
-            unlockedPayloads.value.containsKey(entity.id) && sessionVault.hasActiveSession(entity.id)
+            unlockedPayloads.value.containsKey(entity.id) &&
+                !noteSessionEnvelopeFingerprints[entity.id].isNullOrBlank() &&
+                sessionVault.hasActiveSession(entity.id)
         } else {
             unlockedLegacyIds.value.contains(entity.id)
         }
@@ -1359,6 +1411,12 @@ class NotesRepository @VisibleForTesting internal constructor(
     internal fun getCurrentSessionGenerationForTest(noteId: String): Long? =
         synchronized(sessionLock) {
             if (isVaultClosed) null else noteSessionGenerations[noteId]
+        }
+
+    @VisibleForTesting
+    internal fun getSessionEnvelopeFingerprintForTest(noteId: String): String? =
+        synchronized(sessionLock) {
+            if (isVaultClosed) null else noteSessionEnvelopeFingerprints[noteId]
         }
 
     suspend fun saveUserProfile(profile: UserProfile) {

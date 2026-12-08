@@ -511,7 +511,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                         afterSuccess?.invoke()
                     }
                     is ProtectedNoteSaveOutcome.Failure -> {
-                        handleProtectedSaveFailure(noteId, mutationSeq, outcome.error)
+                        handleProtectedSaveFailure(noteId, mutationSeq, expectedGen, outcome.error)
                     }
                 }
             } else {
@@ -521,46 +521,66 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun closeProtectedEditorOnSessionLoss(
+        noteId: String,
+        expectedGen: Long?
+    ) {
+        val generationWasActive = if (expectedGen != null && expectedGen > 0L) {
+            val removed = activeV1SessionGenerations.remove(noteId, expectedGen)
+            val currentGen = activeV1SessionGenerations[noteId]
+            removed || currentGen == null
+        } else {
+            activeV1SessionGenerations.remove(noteId)
+            true
+        }
+        if (expectedGen != null && expectedGen > 0L) {
+            repository.lockNoteIfSessionMatches(noteId, expectedGen)
+        }
+        if (!generationWasActive) {
+            return
+        }
+        noteSessionEpoch(noteId).incrementAndGet()
+        noteUnlockSeq(noteId).incrementAndGet()
+        if (historyNoteId == noteId) {
+            clearBodyHistory()
+        }
+        if (_activeFallbackNote.value?.id == noteId) {
+            _activeFallbackNote.value = null
+        }
+        if (_currentNoteId.value == noteId) {
+            _currentNoteId.value = null
+            if (_viewMode.value == ViewMode.NOTE_EDITOR) {
+                _viewMode.value = ViewMode.NOTES_LIST
+            }
+        }
+    }
+
     private suspend fun handleProtectedSaveFailure(
         noteId: String,
         mutationSeq: Long,
+        expectedGen: Long?,
         error: NoteProtectionError
     ) {
+        if (error == NoteProtectionError.ConcurrentModification) {
+            showToast("Os dados protegidos foram alterados em outra sessão. Desbloqueie a nota novamente.")
+            closeProtectedEditorOnSessionLoss(noteId, expectedGen)
+            return
+        }
         showToast(error.userMessage)
         if (error == NoteProtectionError.SessionClosed || error == NoteProtectionError.NoteNotFound) {
-            activeV1SessionGenerations.remove(noteId)
-            if (historyNoteId == noteId) {
-                clearBodyHistory()
-            }
-            if (_currentNoteId.value == noteId) {
-                _activeFallbackNote.value = null
-                _currentNoteId.value = null
-                if (_viewMode.value == ViewMode.NOTE_EDITOR) {
-                    _viewMode.value = ViewMode.NOTES_LIST
-                }
-            }
+            closeProtectedEditorOnSessionLoss(noteId, expectedGen)
             return
         }
         if (noteEditSeq(noteId).get() == mutationSeq) {
             val latest = repository.getNoteById(noteId)
-            if (latest != null && !latest.isEditorReadOnly) {
+            if (latest != null && !latest.isEditorReadOnly && repository.isSessionActiveForNote(noteId)) {
                 updateFallbackIfMatching(latest)
                 if (historyNoteId == noteId) {
                     seedHistoryFor(latest)
                 }
                 _editorRevision.value += 1
             } else {
-                activeV1SessionGenerations.remove(noteId)
-                if (historyNoteId == noteId) {
-                    clearBodyHistory()
-                }
-                if (_currentNoteId.value == noteId) {
-                    _activeFallbackNote.value = null
-                    _currentNoteId.value = null
-                    if (_viewMode.value == ViewMode.NOTE_EDITOR) {
-                        _viewMode.value = ViewMode.NOTES_LIST
-                    }
-                }
+                closeProtectedEditorOnSessionLoss(noteId, expectedGen)
             }
         }
     }

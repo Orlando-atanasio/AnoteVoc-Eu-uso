@@ -112,17 +112,17 @@ interface NoteDao {
     @Query("DELETE FROM notes WHERE id = :id AND deletedAt IS NOT NULL")
     suspend fun deleteIfTrashed(id: String): Int
 
+    @Query("UPDATE notes SET isPinned = CASE WHEN isPinned = 1 THEN 0 ELSE 1 END WHERE id = :id")
+    suspend fun togglePinned(id: String): Int
+
     @Query(
         """
         UPDATE notes SET
             encryptedEnvelopeJson = :newEnvelopeJson,
-            folderId = :folderId,
             updatedAt = :updatedAt,
             timeFormatted = :timeFormatted,
             dateCategory = :dateCategory,
-            isPinned = :isPinned,
-            hasScan = :hasScan,
-            deletedAt = :deletedAt
+            hasScan = :hasScan
         WHERE id = :id
           AND isLocked = 1
           AND cryptoVersion = 1
@@ -135,13 +135,10 @@ interface NoteDao {
         id: String,
         expectedEnvelopeJson: String,
         newEnvelopeJson: String,
-        folderId: String,
         updatedAt: String,
         timeFormatted: String,
         dateCategory: String,
-        isPinned: Boolean,
-        hasScan: Boolean,
-        deletedAt: String?
+        hasScan: Boolean
     ): Int
 }
 

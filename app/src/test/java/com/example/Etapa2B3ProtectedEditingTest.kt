@@ -914,7 +914,7 @@ class Etapa2B3ProtectedEditingTest {
     }
 
     @Test
-    fun `E4_concurrent edits preserve deltas with editProtectedNoteV1 and detect stale envelopes across WAL repositories`() = runBlocking {
+    fun `E4_deterministic two-repository WAL sequence prevents silent lost update invalidates stale session and allows re-unlock merge`() = runBlocking {
         // Parte 1: Duas edições concorrentes independentes de campos distintos no mesmo repositório
         // usando editProtectedNoteV1 (sem perda de atualização).
         val id = "e4-concurrent-deltas"
@@ -947,7 +947,7 @@ class Etapa2B3ProtectedEditingTest {
         assertEquals("Título Concorrente", reopened.unlockedNote.title)
         assertEquals("Corpo Concorrente", reopened.unlockedNote.body)
 
-        // Parte 2: Corrida real entre dois repositórios independentes sobre banco WAL (sem hooks)
+        // Parte 2: Sequência determinística obrigatória com 2 repositórios e 2 cofres independentes em banco WAL
         context.deleteDatabase("etapa2b3_wal_race.db")
         val walDb = Room.databaseBuilder(context, AppDatabase::class.java, "etapa2b3_wal_race.db")
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
@@ -964,15 +964,16 @@ class Etapa2B3ProtectedEditingTest {
                     FolderEntity(id = "notas", name = "Notas", sortOrder = 1)
                 )
             )
-            val walId = "e4-wal-race"
+            // 1. Criar nota V0 protegida
+            val walId = "e4-wal-deterministic"
             val salt = LockUtils.generateSalt()
             val hash = LockUtils.hashPassword(pass, salt)
             walDb.noteDao().upsert(
                 NoteEntity(
                     id = walId,
                     folderId = "notas",
-                    title = "WAL Inicial",
-                    body = "WAL Corpo Inicial",
+                    title = "Título WAL Inicial",
+                    body = "Corpo WAL Inicial",
                     updatedAt = "2026-12-08T10:00:00Z",
                     timeFormatted = "10:00",
                     dateCategory = "Hoje",
@@ -984,44 +985,62 @@ class Etapa2B3ProtectedEditingTest {
                     cryptoVersion = 0
                 )
             )
-            // Migra e depois abre sessão simultânea em repoA e repoB
+
+            // 2-4. Desbloqueia em A (migra V0 -> V1)
             val uWalA = repoA.unlockAndMigrateNote(walId, pass) as NoteUnlockOutcome.Success
+            assertTrue(uWalA.migratedFromLegacy)
+            val envelopeAfterMigration = walDb.noteDao().getById(walId)!!.encryptedEnvelopeJson!!
+
+            // 5-6. Desbloqueia em B e confirma mesma origem de envelope (fingerprint idêntico)
             val uWalB = repoB.unlockAndMigrateNote(walId, pass) as NoteUnlockOutcome.Success
+            assertFalse(uWalB.migratedFromLegacy)
+            val fpAInitial = repoA.getSessionEnvelopeFingerprintForTest(walId)
+            val fpBInitial = repoB.getSessionEnvelopeFingerprintForTest(walId)
+            assertNotNull(fpAInitial)
+            assertEquals(fpAInitial, fpBInitial)
 
-            val walGate = CountDownLatch(1)
-            val (walOutA, walOutB) = coroutineScope {
-                val jobA = async(Dispatchers.Default) {
-                    walGate.await()
-                    repoA.editProtectedNoteV1(walId, uWalA.sessionGeneration) {
-                        it.copy(title = "Vencedor A", body = "Corpo Vencedor A")
-                    }
-                }
-                val jobB = async(Dispatchers.IO) {
-                    walGate.await()
-                    repoB.editProtectedNoteV1(walId, uWalB.sessionGeneration) {
-                        it.copy(title = "Vencedor B", body = "Corpo Vencedor B")
-                    }
-                }
-                walGate.countDown()
-                jobA.await() to jobB.await()
+            // 7-9. Em A, altera somente o título e salva com sucesso; confirma novo envelope
+            val saveA = repoA.editProtectedNoteV1(walId, uWalA.sessionGeneration) { cur ->
+                cur.copy(title = "Título Editado Por A")
             }
+            assertTrue(saveA is ProtectedNoteSaveOutcome.Success)
+            val envelopeAfterA = walDb.noteDao().getById(walId)!!.encryptedEnvelopeJson!!
+            assertNotEquals(envelopeAfterMigration, envelopeAfterA)
+            assertNotEquals(fpAInitial, repoA.getSessionEnvelopeFingerprintForTest(walId))
 
-            // Ou ambos serializam em sequência ou um falha limpo com ConcurrentModification; nenhum corrompe o envelope
-            val validA = walOutA is ProtectedNoteSaveOutcome.Success ||
-                walOutA == ProtectedNoteSaveOutcome.Failure(NoteProtectionError.ConcurrentModification)
-            val validB = walOutB is ProtectedNoteSaveOutcome.Success ||
-                walOutB == ProtectedNoteSaveOutcome.Failure(NoteProtectionError.ConcurrentModification)
-            assertTrue(validA && validB)
-            assertTrue(walOutA is ProtectedNoteSaveOutcome.Success || walOutB is ProtectedNoteSaveOutcome.Success)
-
-            val persistedWal = walDb.noteDao().getById(walId)!!
-            assertZeroCleartextInV1Entity(persistedWal)
-            repoA.lockAllNotes()
-            val verifiedWal = repoA.unlockAndMigrateNote(walId, pass) as NoteUnlockOutcome.Success
-            assertTrue(
-                verifiedWal.unlockedNote.title == "Vencedor A" ||
-                    verifiedWal.unlockedNote.title == "Vencedor B"
+            // 10-16. Em B (sem novo desbloqueio), tenta alterar somente o corpo -> falha ConcurrentModification e invalida B
+            val saveBStale = repoB.editProtectedNoteV1(walId, uWalB.sessionGeneration) { cur ->
+                cur.copy(body = "Corpo Antigo Sobrescrito")
+            }
+            assertEquals(
+                ProtectedNoteSaveOutcome.Failure(NoteProtectionError.ConcurrentModification),
+                saveBStale
             )
+            val entityAfterStaleB = walDb.noteDao().getById(walId)!!
+            assertEquals(envelopeAfterA, entityAfterStaleB.encryptedEnvelopeJson)
+            assertZeroCleartextInV1Entity(entityAfterStaleB)
+            assertFalse(repoB.isSessionActiveForNote(walId))
+            assertFalse(vaultB.hasActiveSession(walId))
+            assertNull(repoB.getSessionEnvelopeFingerprintForTest(walId))
+            assertFalse(repoB.hasCachedDecryptedPayloadForTest(walId))
+
+            // 17-18. Novo desbloqueio em B recupera o título salvo por A
+            val uWalB2 = repoB.unlockAndMigrateNote(walId, pass) as NoteUnlockOutcome.Success
+            assertEquals("Título Editado Por A", uWalB2.unlockedNote.title)
+            assertEquals("Corpo WAL Inicial", uWalB2.unlockedNote.body)
+
+            // 19-21. Em B, altera o corpo, salva, bloqueia e reabre confirmando título de A + corpo de B
+            val saveB2 = repoB.editProtectedNoteV1(walId, uWalB2.sessionGeneration) { cur ->
+                cur.copy(body = "Corpo Editado Por B")
+            }
+            assertTrue(saveB2 is ProtectedNoteSaveOutcome.Success)
+
+            repoA.lockAllNotes()
+            repoB.lockAllNotes()
+            val finalVerify = repoB.unlockAndMigrateNote(walId, pass) as NoteUnlockOutcome.Success
+            assertEquals("Título Editado Por A", finalVerify.unlockedNote.title)
+            assertEquals("Corpo Editado Por B", finalVerify.unlockedNote.body)
+            assertEquals("Dica WAL", finalVerify.unlockedNote.passwordHint)
         } finally {
             runCatching { vaultA.close() }
             runCatching { vaultB.close() }
@@ -1031,7 +1050,7 @@ class Etapa2B3ProtectedEditingTest {
     }
 
     @Test
-    fun `E5_envelope modified between initial read and transaction write returns ConcurrentModification and rolls back`() = runBlocking {
+    fun `E5_envelope modified between initial read and transaction write returns ConcurrentModification rolls back and invalidates old session`() = runBlocking {
         val id = "e5-stale-envelope"
         val pass = "PassE5!Stale"
         seedLegacyRichLockedEntity(id, password = pass, title = "E5 Base")
@@ -1055,11 +1074,15 @@ class Etapa2B3ProtectedEditingTest {
         assertTrue(hookFired)
         assertEquals(ProtectedNoteSaveOutcome.Failure(NoteProtectionError.ConcurrentModification), outcome)
 
-        // Transação de edição não sobrescreveu o envelope mais recente e preservou estado consistente sem texto claro
+        // Transação revertida preservando envelope externo e sessão antiga invalidada
         val after = db.noteDao().getById(id)!!
         assertEquals(externalEnvelope, after.encryptedEnvelopeJson)
         assertZeroCleartextInV1Entity(after)
-        assertEquals("E5 Base", repository.getNoteById(id)!!.title)
+        assertFalse(repository.isSessionActiveForNote(id))
+        assertFalse(vault.hasActiveSession(id))
+        assertNull(repository.getSessionEnvelopeFingerprintForTest(id))
+        assertFalse(repository.hasCachedDecryptedPayloadForTest(id))
+        assertEquals("", repository.getNoteById(id)!!.title)
     }
 
     @Test
@@ -1069,6 +1092,7 @@ class Etapa2B3ProtectedEditingTest {
         seedLegacyRichLockedEntity(id, password = pass, title = "Intacto E6", body = "Corpo Intacto E6")
         val u = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
         val envBefore = db.noteDao().getById(id)!!.encryptedEnvelopeJson!!
+        val fpBefore = repository.getSessionEnvelopeFingerprintForTest(id)
 
         repository.onInsideV1SaveTransactionBeforeWriteForTest = { noteId ->
             if (noteId == id) {
@@ -1084,6 +1108,7 @@ class Etapa2B3ProtectedEditingTest {
         val entityAfter = db.noteDao().getById(id)!!
         assertEquals(envBefore, entityAfter.encryptedEnvelopeJson)
         assertZeroCleartextInV1Entity(entityAfter)
+        assertEquals(fpBefore, repository.getSessionEnvelopeFingerprintForTest(id))
 
         // Payload em memória não foi contaminado pela edição que falhou
         val activeNote = repository.getNoteById(id)!!
@@ -1096,8 +1121,371 @@ class Etapa2B3ProtectedEditingTest {
             it.copy(title = "Recuperado E6")
         }
         assertTrue(retry is ProtectedNoteSaveOutcome.Success)
+        assertNotEquals(fpBefore, repository.getSessionEnvelopeFingerprintForTest(id))
         repository.lockNote(id)
         val reopened = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
         assertEquals("Recuperado E6", reopened.unlockedNote.title)
+    }
+
+    // -------------------------------------------------------------------------
+    // F. Preservação de metadados concorrentes e atomicidade do DAO
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `F1_folder move during V1 content save preserves new folderId`() = runBlocking {
+        val id = "f1-folder-preserve"
+        val pass = "PassF1!Meta"
+        seedLegacyRichLockedEntity(id, folderId = "notas", password = pass, title = "Inicial F1")
+        val u = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+
+        repository.onAfterV1EncryptBeforeTransactionForTest = { noteId ->
+            if (noteId == id) {
+                // Simula atualização parcial independente de pasta no banco antes da transação de conteúdo
+                assertEquals(1, db.noteDao().updateFolderId(noteId, "cofre"))
+            }
+        }
+
+        val save = repository.editProtectedNoteV1(id, u.sessionGeneration) {
+            it.copy(title = "Conteúdo Editado F1")
+        }
+        assertTrue(save is ProtectedNoteSaveOutcome.Success)
+        assertEquals("cofre", (save as ProtectedNoteSaveOutcome.Success).savedNote.folderId)
+        val entity = db.noteDao().getById(id)!!
+        assertEquals("cofre", entity.folderId)
+        assertZeroCleartextInV1Entity(entity)
+
+        // Também confirma execução concorrente segura via repository.moveNoteFolder + editProtectedNoteV1
+        repository.onAfterV1EncryptBeforeTransactionForTest = null
+        coroutineScope {
+            val editJob = async(Dispatchers.Default) {
+                repository.editProtectedNoteV1(id, u.sessionGeneration) { it.copy(body = "Corpo Concorrente F1") }
+            }
+            val moveJob = async(Dispatchers.IO) {
+                repository.moveNoteFolder(id, "notas")
+            }
+            assertTrue(editJob.await() is ProtectedNoteSaveOutcome.Success)
+            assertTrue(moveJob.await())
+        }
+        assertEquals("notas", db.noteDao().getById(id)!!.folderId)
+
+        repository.lockNote(id)
+        val reopened = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+        assertEquals("Conteúdo Editado F1", reopened.unlockedNote.title)
+        assertEquals("Corpo Concorrente F1", reopened.unlockedNote.body)
+        assertEquals("notas", reopened.unlockedNote.folderId)
+    }
+
+    @Test
+    fun `F2_atomic togglePin during V1 content save preserves updated isPinned`() = runBlocking {
+        val id = "f2-pin-preserve"
+        val pass = "PassF2!Pin"
+        seedLegacyRichLockedEntity(id, password = pass, title = "Inicial F2", isPinned = true)
+        val u = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+
+        repository.onAfterV1EncryptBeforeTransactionForTest = { noteId ->
+            if (noteId == id) {
+                assertEquals(1, db.noteDao().togglePinned(noteId))
+            }
+        }
+
+        val save = repository.editProtectedNoteV1(id, u.sessionGeneration) {
+            it.copy(title = "Conteúdo Editado F2")
+        }
+        assertTrue(save is ProtectedNoteSaveOutcome.Success)
+        assertFalse((save as ProtectedNoteSaveOutcome.Success).savedNote.isPinned)
+        val entity = db.noteDao().getById(id)!!
+        assertFalse(entity.isPinned)
+        assertZeroCleartextInV1Entity(entity)
+
+        // Também confirma execução concorrente entre repository.togglePin e editProtectedNoteV1
+        repository.onAfterV1EncryptBeforeTransactionForTest = null
+        coroutineScope {
+            val editJob = async(Dispatchers.Default) {
+                repository.editProtectedNoteV1(id, u.sessionGeneration) { it.copy(body = "Corpo Concorrente F2") }
+            }
+            val pinJob = async(Dispatchers.IO) {
+                repository.togglePin(id)
+            }
+            assertTrue(editJob.await() is ProtectedNoteSaveOutcome.Success)
+            assertTrue(pinJob.await())
+        }
+        assertTrue(db.noteDao().getById(id)!!.isPinned)
+
+        repository.lockNote(id)
+        val reopened = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+        assertEquals("Conteúdo Editado F2", reopened.unlockedNote.title)
+        assertEquals("Corpo Concorrente F2", reopened.unlockedNote.body)
+        assertTrue(reopened.unlockedNote.isPinned)
+    }
+
+    @Test
+    fun `F3_softDelete during V1 content save keeps note in trash without accidental restore`() = runBlocking {
+        val id = "f3-trash-preserve"
+        val pass = "PassF3!Trash"
+        seedLegacyRichLockedEntity(id, password = pass, title = "Inicial F3")
+        val u = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+
+        repository.onAfterV1EncryptBeforeTransactionForTest = { noteId ->
+            if (noteId == id) {
+                assertEquals(1, db.noteDao().markSoftDeletedIfActive(noteId, "2026-12-08T12:00:00Z"))
+            }
+        }
+
+        val save = repository.editProtectedNoteV1(id, u.sessionGeneration) {
+            it.copy(title = "Conteúdo Editado F3")
+        }
+        assertTrue(save is ProtectedNoteSaveOutcome.Success)
+        val entity = db.noteDao().getById(id)!!
+        assertNotNull(entity.deletedAt)
+        assertZeroCleartextInV1Entity(entity)
+    }
+
+    @Test
+    fun `F4_saveProtectedNoteV1 does not overwrite metadata from stale domain snapshots`() = runBlocking {
+        val id = "f4-stale-meta-ignored"
+        val pass = "PassF4!Snap"
+        seedLegacyRichLockedEntity(id, folderId = "notas", password = pass, title = "Inicial F4", isPinned = false)
+        val u = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+
+        assertTrue(repository.moveNoteFolder(id, "cofre"))
+        assertTrue(repository.togglePin(id))
+        repository.softDeleteNote(id)
+        val entityBeforeSave = db.noteDao().getById(id)!!
+        assertEquals("cofre", entityBeforeSave.folderId)
+        assertTrue(entityBeforeSave.isPinned)
+        assertNotNull(entityBeforeSave.deletedAt)
+
+        // Snapshot antigo carregado antes das mudanças de metadados tenta gravar conteúdo
+        val save = repository.saveProtectedNoteV1(
+            editedNote = u.unlockedNote.copy(
+                folderId = "notas",
+                isPinned = false,
+                deletedAt = null,
+                title = "Novo Título F4"
+            ),
+            expectedSessionGeneration = u.sessionGeneration
+        )
+        assertTrue(save is ProtectedNoteSaveOutcome.Success)
+        val entityAfterSave = db.noteDao().getById(id)!!
+        assertNotEquals(entityBeforeSave.encryptedEnvelopeJson, entityAfterSave.encryptedEnvelopeJson)
+        assertEquals("cofre", entityAfterSave.folderId)
+        assertTrue(entityAfterSave.isPinned)
+        assertEquals(entityBeforeSave.deletedAt, entityAfterSave.deletedAt)
+        assertZeroCleartextInV1Entity(entityAfterSave)
+    }
+
+    @Test
+    fun `F5_togglePin mutates only isPinned without touching envelope or cryptoVersion`() = runBlocking {
+        val id = "f5-toggle-pin-isolated"
+        val pass = "PassF5!OnlyPin"
+        seedLegacyRichLockedEntity(id, password = pass, title = "Pinado", isPinned = false)
+        assertTrue(repository.unlockAndMigrateNote(id, pass) is NoteUnlockOutcome.Success)
+        val before = db.noteDao().getById(id)!!
+
+        assertTrue(repository.togglePin(id))
+        val toggled1 = db.noteDao().getById(id)!!
+        assertTrue(toggled1.isPinned)
+        assertEquals(before.encryptedEnvelopeJson, toggled1.encryptedEnvelopeJson)
+        assertEquals(before.cryptoVersion, toggled1.cryptoVersion)
+        assertEquals(before.folderId, toggled1.folderId)
+        assertZeroCleartextInV1Entity(toggled1)
+
+        assertTrue(repository.togglePin(id))
+        val toggled2 = db.noteDao().getById(id)!!
+        assertFalse(toggled2.isPinned)
+        assertEquals(before.encryptedEnvelopeJson, toggled2.encryptedEnvelopeJson)
+        assertEquals(before.cryptoVersion, toggled2.cryptoVersion)
+        assertZeroCleartextInV1Entity(toggled2)
+    }
+
+    // -------------------------------------------------------------------------
+    // G. Regressão: ciclo do fingerprint, cancelamento, conflito no ViewModel e bloqueio de updateNote
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `G1_envelope fingerprint registers on V0 migration and V1 unlock updates on save and clears on all invalidations`() = runBlocking {
+        val id = "g1-fp-lifecycle"
+        val pass = "PassG1!Fp"
+        seedLegacyRichLockedEntity(id, password = pass, title = "Lifecycle FP")
+
+        assertNull(repository.getSessionEnvelopeFingerprintForTest(id))
+
+        // Migração V0 -> V1 registra fingerprint correspondente
+        val u1 = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+        val fp1 = repository.getSessionEnvelopeFingerprintForTest(id)
+        assertNotNull(fp1)
+        assertEquals(64, fp1!!.length)
+
+        // Salvamento válido atualiza fingerprint
+        val edit = repository.editProtectedNoteV1(id, u1.sessionGeneration) { it.copy(title = "FP Editado") }
+        assertTrue(edit is ProtectedNoteSaveOutcome.Success)
+        val fp2 = repository.getSessionEnvelopeFingerprintForTest(id)
+        assertNotNull(fp2)
+        assertNotEquals(fp1, fp2)
+
+        // Bloqueio individual limpa fingerprint
+        repository.lockNote(id)
+        assertNull(repository.getSessionEnvelopeFingerprintForTest(id))
+
+        // Desbloqueio de V1 existente registra o fingerprint atual (fp2)
+        val u2 = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+        assertEquals(fp2, repository.getSessionEnvelopeFingerprintForTest(id))
+
+        // Bloqueio global limpa fingerprint
+        repository.lockAllNotes()
+        assertNull(repository.getSessionEnvelopeFingerprintForTest(id))
+
+        // Fechamento definitivo do cofre limpa fingerprint
+        repository.unlockAndMigrateNote(id, pass)
+        assertNotNull(repository.getSessionEnvelopeFingerprintForTest(id))
+        repository.closeSessionVault()
+        assertNull(repository.getSessionEnvelopeFingerprintForTest(id))
+    }
+
+    @Test
+    fun `G2_cancellation during save never resurrects invalidated session and preserves consistent state`() = runBlocking {
+        val id = "g2-cancel-save"
+        val pass = "PassG2!Cancel"
+        seedLegacyRichLockedEntity(id, password = pass, title = "Antes Cancel")
+        val u = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+        val envBefore = db.noteDao().getById(id)!!.encryptedEnvelopeJson!!
+        val fpBefore = repository.getSessionEnvelopeFingerprintForTest(id)
+
+        val hookEntered = CountDownLatch(1)
+        val releaseHook = CompletableDeferred<Unit>()
+        repository.onAfterV1PayloadPreparedBeforeEncryptForTest = { noteId ->
+            if (noteId == id) {
+                hookEntered.countDown()
+                releaseHook.await()
+            }
+        }
+
+        val job = async(Dispatchers.Default) {
+            repository.editProtectedNoteV1(id, u.sessionGeneration) { it.copy(title = "Cancelado") }
+        }
+        assertTrue(hookEntered.await(5, TimeUnit.SECONDS))
+        repository.lockNote(id)
+        job.cancel()
+        runCatching { job.await() }
+
+        assertEquals(envBefore, db.noteDao().getById(id)!!.encryptedEnvelopeJson)
+        assertFalse(repository.isSessionActiveForNote(id))
+        assertFalse(vault.hasActiveSession(id))
+        assertNull(repository.getSessionEnvelopeFingerprintForTest(id))
+        assertFalse(repository.hasCachedDecryptedPayloadForTest(id))
+
+        // Sessão pode ser reaberta normalmente mantendo dados originais e fingerprint pré-cancelamento
+        repository.onAfterV1PayloadPreparedBeforeEncryptForTest = null
+        val reopened = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+        assertEquals("Antes Cancel", reopened.unlockedNote.title)
+        assertEquals(fpBefore, repository.getSessionEnvelopeFingerprintForTest(id))
+    }
+
+    @Test
+    fun `G3_ViewModel handles ConcurrentModification by invalidating session clearing fallback and returning to notes list`() {
+        val app = context.applicationContext as Application
+        val vm = NotesViewModel(app)
+        try {
+            waitUntilMainLooperIdle { vm.folders.value.isNotEmpty() }
+
+            vm.createNewNote("notas")
+            waitUntilMainLooperIdle { vm.currentNoteId.value != null }
+            val noteId = vm.currentNoteId.value!!
+            vm.updateNoteTitle(noteId, "Título Inicial VM")
+            vm.updateNoteBodyAndSpans(noteId, "Corpo Inicial VM", null)
+            waitUntilMainLooperIdle {
+                vm.notes.value.firstOrNull { it.id == noteId }?.title == "Título Inicial VM"
+            }
+
+            vm.lockNoteWithPassword(noteId, "SenhaVm!G3", "Dica")
+            waitUntilMainLooperIdle { vm.notes.value.any { it.id == noteId && it.isLocked } }
+
+            vm.openNote(vm.notes.value.first { it.id == noteId })
+            vm.submitUnlockPendingNote("SenhaVm!G3")
+            waitUntilMainLooperIdle(15_000) {
+                vm.viewMode.value == ViewMode.NOTE_EDITOR && vm.currentNote.value?.isUnlockedTemp == true
+            }
+
+            // Outro repositório independente altera o envelope no mesmo arquivo SQLite
+            val repoVm = vm.getRepositoryForTest()
+            val dbExternal = Room.databaseBuilder(app, AppDatabase::class.java, "anote_voce.db")
+                .addMigrations(AppDatabase.MIGRATION_1_2)
+                .allowMainThreadQueries()
+                .build()
+            val vaultExternal = NoteSessionVault(trackRetiredBuffersForTest = true)
+            val repoExternal = NotesRepository(app, dbExternal, prefs, vaultExternal)
+            try {
+                runBlocking {
+                    val uExt = repoExternal.unlockAndMigrateNote(noteId, "SenhaVm!G3") as NoteUnlockOutcome.Success
+                    val extSave = repoExternal.editProtectedNoteV1(noteId, uExt.sessionGeneration) {
+                        it.copy(title = "Editado Externamente")
+                    }
+                    assertTrue(extSave is ProtectedNoteSaveOutcome.Success)
+                }
+            } finally {
+                runCatching { vaultExternal.close() }
+                runCatching { dbExternal.close() }
+            }
+
+            // Usuário tenta editar no ViewModel com sessão divergente -> deve fechar editor, limpar histórico e exigir novo desbloqueio
+            vm.updateNoteBodyAndSpans(noteId, "Corpo Obsoleto no VM", null)
+            waitUntilMainLooperIdle(12_000) {
+                vm.viewMode.value == ViewMode.NOTES_LIST &&
+                    vm.toastMessage.value != null &&
+                    vm.notes.value.firstOrNull { it.id == noteId }?.isV1ProtectedClosed == true
+            }
+
+            assertEquals(
+                "Os dados protegidos foram alterados em outra sessão. Desbloqueie a nota novamente.",
+                vm.toastMessage.value
+            )
+            assertEquals(ViewMode.NOTES_LIST, vm.viewMode.value)
+            assertNull(vm.currentNoteId.value)
+            assertNull(vm.currentNote.value)
+            assertFalse(vm.hasBodyHistoryForTest())
+            assertFalse(repoVm.isSessionActiveForNote(noteId))
+            assertFalse(vm.getSessionVaultForTest().hasActiveSession(noteId))
+            assertNull(repoVm.getSessionEnvelopeFingerprintForTest(noteId))
+            assertFalse(repoVm.hasCachedDecryptedPayloadForTest(noteId))
+
+            // Novo desbloqueio pelo fluxo do usuário recupera o conteúdo salvo externamente
+            val closedInVm = vm.notes.value.first { it.id == noteId }
+            assertEquals("", closedInVm.title)
+            vm.openNote(closedInVm)
+            vm.submitUnlockPendingNote("SenhaVm!G3")
+            waitUntilMainLooperIdle(15_000) {
+                vm.viewMode.value == ViewMode.NOTE_EDITOR && vm.currentNote.value?.isUnlockedTemp == true
+            }
+            assertEquals("Editado Externamente", vm.currentNote.value?.title)
+        } finally {
+            vm.clearForTest()
+        }
+    }
+
+    @Test
+    fun `G4_updateNote cannot overwrite V1 content using stale or active snapshots`() = runBlocking {
+        val id = "g4-block-update-note"
+        val pass = "PassG4!Block"
+        seedLegacyRichLockedEntity(id, password = pass, title = "V1 Original", body = "Corpo V1 Original")
+        val u = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+
+        val edit1 = repository.editProtectedNoteV1(id, u.sessionGeneration) {
+            it.copy(title = "V1 Atualizado", body = "Corpo V1 Atualizado")
+        }
+        assertTrue(edit1 is ProtectedNoteSaveOutcome.Success)
+        val envelopeBefore = db.noteDao().getById(id)!!.encryptedEnvelopeJson!!
+        val fpBefore = repository.getSessionEnvelopeFingerprintForTest(id)
+
+        // Mesmo com sessão ativa, updateNote com snapshot antigo é ignorado
+        repository.updateNote(u.unlockedNote.copy(title = "Snapshot Antigo", body = "Sobrescrita Indevida"))
+        val entityAfter = db.noteDao().getById(id)!!
+        assertEquals(envelopeBefore, entityAfter.encryptedEnvelopeJson)
+        assertEquals(fpBefore, repository.getSessionEnvelopeFingerprintForTest(id))
+        assertZeroCleartextInV1Entity(entityAfter)
+
+        repository.lockAllNotes()
+        val reopened = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
+        assertEquals("V1 Atualizado", reopened.unlockedNote.title)
+        assertEquals("Corpo V1 Atualizado", reopened.unlockedNote.body)
     }
 }

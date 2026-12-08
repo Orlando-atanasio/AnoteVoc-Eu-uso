@@ -235,22 +235,41 @@ class Etapa2B2cSecurityAndConcurrencyTest {
     }
 
     @Test
-    fun `D1_direct repository updateNote encrypts when session active and rejects payload mutation when closed`() = runBlocking {
+    fun `D1_editProtectedNoteV1 encrypts with active session rejects closed session and updateNote cannot overwrite V1`() = runBlocking {
         val legacy = seedLegacyLockedEntity(id = "d1-repo-v1", password = "PassRepo1")
-        val unlocked = (repository.unlockAndMigrateNote(legacy.id, "PassRepo1") as NoteUnlockOutcome.Success).unlockedNote
+        val unlockOutcome = repository.unlockAndMigrateNote(legacy.id, "PassRepo1") as NoteUnlockOutcome.Success
+        val unlocked = unlockOutcome.unlockedNote
         val envelopeAfterMigration = db.noteDao().getById(legacy.id)!!.encryptedEnvelopeJson!!
 
-        // Com sessão ativa, updateNote persiste alterações cifradas sem vazamento em claro
+        // Tentativa via updateNote() (caminho genérico por snapshot) não sobrescreve nota V1 mesmo com sessão ativa
         repository.updateNote(
             unlocked.copy(
                 folderId = "custom",
                 isPinned = false,
+                title = "Snapshot Ignorado por updateNote",
+                body = "Corpo Ignorado"
+            )
+        )
+        val afterUpdateNoteAttempt = db.noteDao().getById(legacy.id)!!
+        assertEquals(envelopeAfterMigration, afterUpdateNoteAttempt.encryptedEnvelopeJson)
+        assertEquals("notas", afterUpdateNoteAttempt.folderId)
+        assertNoCleartextLeakInV1Entity(afterUpdateNoteAttempt)
+
+        // Alterações de metadados usam métodos atômicos dedicados e edição de conteúdo usa editProtectedNoteV1
+        assertTrue(repository.moveNoteFolder(legacy.id, "custom"))
+        assertTrue(repository.togglePin(legacy.id))
+        val saveOutcome = repository.editProtectedNoteV1(
+            noteId = legacy.id,
+            expectedSessionGeneration = unlockOutcome.sessionGeneration
+        ) { current ->
+            current.copy(
                 title = "Título Atualizado Cifrado",
                 body = "Corpo Atualizado Cifrado",
                 hasScan = true,
                 scanDataUrl = "/tmp/scan_protected.jpg"
             )
-        )
+        }
+        assertTrue(saveOutcome is com.example.utils.ProtectedNoteSaveOutcome.Success)
 
         val entityAfterActiveEdit = db.noteDao().getById(legacy.id)!!
         assertEquals("custom", entityAfterActiveEdit.folderId)
@@ -261,8 +280,18 @@ class Etapa2B2cSecurityAndConcurrencyTest {
 
         val envelopeAfterEdit = entityAfterActiveEdit.encryptedEnvelopeJson!!
 
-        // Com sessão fechada, updateNote rejeita mutação sem vazar texto claro nem alterar o envelope
+        // Com sessão fechada, tanto editProtectedNoteV1 quanto updateNote rejeitam mutação sem vazar texto claro
         repository.lockAllNotes()
+        val closedEditOutcome = repository.editProtectedNoteV1(
+            noteId = legacy.id,
+            expectedSessionGeneration = unlockOutcome.sessionGeneration
+        ) { current ->
+            current.copy(title = "Sobrescrito Sem Sessão", body = "Texto Sem Sessão")
+        }
+        assertEquals(
+            com.example.utils.ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed),
+            closedEditOutcome
+        )
         repository.updateNote(
             unlocked.copy(
                 folderId = "notas",
@@ -275,7 +304,7 @@ class Etapa2B2cSecurityAndConcurrencyTest {
         assertEquals("custom", entityAfterClosedAttempt.folderId)
         assertNoCleartextLeakInV1Entity(entityAfterClosedAttempt)
 
-        // Reabrir confirma que apenas a edição autorizada com sessão foi persistida
+        // Reabrir confirma que apenas a edição autorizada via editProtectedNoteV1 foi persistida
         val reopened = (repository.unlockAndMigrateNote(legacy.id, "PassRepo1") as NoteUnlockOutcome.Success).unlockedNote
         assertEquals("Título Atualizado Cifrado", reopened.title)
         assertEquals("Corpo Atualizado Cifrado", reopened.body)
