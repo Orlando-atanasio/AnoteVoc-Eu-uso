@@ -15,6 +15,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -1465,6 +1466,193 @@ class CryptoManagerTest {
             }
         } finally {
             pool.shutdownNow()
+        }
+    }
+
+    // =========================================================================
+    // 8. TESTES DA ETAPA 2B.4 — ROTAÇÃO DE SENHA DO ENVELOPE V1 (GRUPO A)
+    // =========================================================================
+
+    @Test
+    fun `etapa2b4_A1_A2_rewrapEnvelopePassword rotates DEK protection with default 600k iterations and keeps content ciphertext untouched`() {
+        val noteId = "note-2b4-a1-a2"
+        val oldPass = "SenhaAtual#2026"
+        val newPass = "NovaSenhaSegura!2026"
+        val plaintext = "Conteúdo confidencial preservado na rotação de senha — UTF-8 🚀"
+
+        val original = CryptoManager.encryptNoteWithPassword(
+            noteId = noteId,
+            plaintext = plaintext,
+            password = oldPass
+        )
+        assertEquals(CryptoConfig.DEFAULT_PBKDF2_ITERATIONS, original.iterations)
+
+        val rotated = CryptoManager.rewrapEnvelopePassword(
+            noteId = noteId,
+            envelope = original,
+            currentPassword = oldPass,
+            newPassword = newPass
+        )
+
+        // A1: senha antiga falha e senha nova decifra com conteúdo integral
+        assertThrowsCrypto<CryptoException.InvalidPasswordOrCorruptedDataException> {
+            CryptoManager.decryptNoteWithPassword(noteId, rotated, oldPass)
+        }
+        assertEquals(plaintext, CryptoManager.decryptNoteWithPassword(noteId, rotated, newPass))
+
+        // A2: ciphertext do conteúdo e versões permanecem bit-a-bit idênticos; material da DEK é renovado
+        assertEquals(original.cryptoVersion, rotated.cryptoVersion)
+        assertEquals(original.payloadSchemaVersion, rotated.payloadSchemaVersion)
+        assertEquals(original.algorithm, rotated.algorithm)
+        assertEquals(original.kdfId, rotated.kdfId)
+        assertEquals(CryptoConfig.DEFAULT_PBKDF2_ITERATIONS, rotated.iterations)
+        assertEquals(
+            original.toProtectedDekEnvelope().kdfParams.keyLengthBits,
+            rotated.toProtectedDekEnvelope().kdfParams.keyLengthBits
+        )
+        assertEquals(original.nonceBase64, rotated.nonceBase64)
+        assertEquals(original.ciphertextBase64, rotated.ciphertextBase64)
+        assertEquals(original.authTagBase64, rotated.authTagBase64)
+
+        assertNotEquals(original.saltBase64, rotated.saltBase64)
+        assertNotEquals(original.dekNonceBase64, rotated.dekNonceBase64)
+        assertNotEquals(original.dekAuthTagBase64, rotated.dekAuthTagBase64)
+        assertNotEquals(original.wrappedDekBase64, rotated.wrappedDekBase64)
+
+        // Mesma DEK recuperada por senha antiga no original e senha nova no rotacionado
+        val oldDek = CryptoManager.unwrapDekWithPassword(noteId, original.toProtectedDekEnvelope(), oldPass)
+        val newDek = CryptoManager.unwrapDekWithPassword(noteId, rotated.toProtectedDekEnvelope(), newPass)
+        try {
+            assertArrayEquals(oldDek, newDek)
+        } finally {
+            CryptoManager.wipe(oldDek, newDek)
+        }
+    }
+
+    @Test
+    fun `etapa2b4_A3_rewrapEnvelopePassword rejects wrong current password and preserves original envelope`() {
+        val noteId = "note-2b4-a3"
+        val realPass = "SenhaOriginal!A3"
+        val envelope = CryptoManager.encryptNoteWithPassword(
+            noteId = noteId,
+            plaintext = "Texto intacto A3",
+            password = realPass,
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+        val snapshotJson = CryptoManager.toJson(envelope)
+
+        assertThrowsCrypto<CryptoException.InvalidPasswordOrCorruptedDataException> {
+            CryptoManager.rewrapEnvelopePassword(
+                noteId = noteId,
+                envelope = envelope,
+                currentPassword = "SenhaErrada!A3",
+                newPassword = "NovaTentativa!A3",
+                newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+            )
+        }
+
+        assertEquals(snapshotJson, CryptoManager.toJson(envelope))
+        assertEquals("Texto intacto A3", CryptoManager.decryptNoteWithPassword(noteId, envelope, realPass))
+    }
+
+    @Test
+    fun `etapa2b4_A4_rewrapEnvelopePassword rejects empty or malformed UTF-16 new password with zero KDF runs`() {
+        val noteId = "note-2b4-a4"
+        val passChars = "SenhaAtual!A4".toCharArray()
+        val envelope = CryptoManager.encryptNoteWithPassword(
+            noteId = noteId,
+            plaintext = "Conteúdo A4",
+            password = passChars,
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+
+        var kdfStarts = 0
+        val observer: () -> Unit = { kdfStarts++ }
+        try {
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.rewrapEnvelopePasswordInternal(
+                    noteId = noteId,
+                    envelope = envelope,
+                    currentPassword = passChars,
+                    newPassword = charArrayOf(),
+                    newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS,
+                    onKdfStart = observer
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.rewrapEnvelopePasswordInternal(
+                    noteId = noteId,
+                    envelope = envelope,
+                    currentPassword = passChars,
+                    newPassword = charArrayOf('a', '\uD800', 'b'),
+                    newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS,
+                    onKdfStart = observer
+                )
+            }
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                CryptoManager.rewrapEnvelopePasswordInternal(
+                    noteId = noteId,
+                    envelope = envelope,
+                    currentPassword = passChars,
+                    newPassword = charArrayOf('\uDC00'),
+                    newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS,
+                    onKdfStart = observer
+                )
+            }
+            assertEquals(0, kdfStarts)
+        } finally {
+            CryptoManager.wipeChars(passChars)
+        }
+    }
+
+    @Test
+    fun `etapa2b4_A5_rewrapEnvelopePassword rejects tampered ciphertext nonce or tag without producing envelope`() {
+        val noteId = "note-2b4-a5"
+        val currentPass = "SenhaAtual!A5"
+        val newPass = "NovaSenha!A5"
+        val envelope = CryptoManager.encryptNoteWithPassword(
+            noteId = noteId,
+            plaintext = "Segredo A5",
+            password = currentPass,
+            iterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+        )
+
+        // Adulteração criptográfica da proteção da DEK (ciphertext, nonce e tag) -> falha de autenticação GCM
+        val tamperedWrappedDek = envelope.copy(wrappedDekBase64 = flipFirstBitBase64(envelope.wrappedDekBase64))
+        val tamperedDekNonce = envelope.copy(dekNonceBase64 = flipFirstBitBase64(envelope.dekNonceBase64))
+        val tamperedDekTag = envelope.copy(dekAuthTagBase64 = flipFirstBitBase64(envelope.dekAuthTagBase64))
+
+        for (badDekEnv in listOf(tamperedWrappedDek, tamperedDekNonce, tamperedDekTag)) {
+            var produced: EncryptedNoteEnvelope? = null
+            assertThrowsCrypto<CryptoException.InvalidPasswordOrCorruptedDataException> {
+                produced = CryptoManager.rewrapEnvelopePassword(
+                    noteId = noteId,
+                    envelope = badDekEnv,
+                    currentPassword = currentPass,
+                    newPassword = newPass,
+                    newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+                )
+            }
+            assertNull(produced)
+        }
+
+        // Adulteração estrutural nos campos do conteúdo (ciphertext, nonce ou tag) -> rejeitado antes de gerar envelope novo
+        val invalidContentCipher = envelope.copy(ciphertextBase64 = "!!!invalido!!!")
+        val invalidContentNonce = envelope.copy(nonceBase64 = Base64.getEncoder().encodeToString(ByteArray(8)))
+        val invalidContentTag = envelope.copy(authTagBase64 = Base64.getEncoder().encodeToString(ByteArray(4)))
+
+        for (badContentEnv in listOf(invalidContentCipher, invalidContentNonce, invalidContentTag)) {
+            var produced: EncryptedNoteEnvelope? = null
+            assertThrowsCrypto<CryptoException.InvalidCryptoInputException> {
+                produced = CryptoManager.rewrapEnvelopePassword(
+                    noteId = noteId,
+                    envelope = badContentEnv,
+                    currentPassword = currentPass,
+                    newPassword = newPass,
+                    newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+                )
+            }
+            assertNull(produced)
         }
     }
 

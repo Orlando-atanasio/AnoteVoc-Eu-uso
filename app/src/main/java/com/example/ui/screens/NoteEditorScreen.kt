@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FormatColorReset
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Palette
@@ -134,6 +135,7 @@ import com.example.data.model.NoteFormat
 import com.example.data.model.TableData
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.CameraCaptureModal
+import com.example.ui.components.ChangePasswordDialog
 import com.example.ui.components.HIGHLIGHT_COLOR_OPTIONS
 import com.example.ui.components.NotePaperCatalog
 import com.example.ui.components.PasscodePromptDialog
@@ -142,8 +144,11 @@ import com.example.ui.components.TEXT_COLOR_OPTIONS
 import com.example.ui.components.TableEditorCard
 import com.example.ui.components.TextColorSheet
 import com.example.ui.theme.AnoteColors
+import com.example.utils.CryptoConfig
 import com.example.utils.ImageUtils
 import com.example.utils.NoteLockRemovalOutcome
+import com.example.utils.NoteProtectionError
+import com.example.utils.ProtectedNotePasswordChangeOutcome
 import com.example.utils.RichTextSpans
 import com.example.utils.ShareUtils
 import kotlinx.coroutines.launch
@@ -233,11 +238,14 @@ fun NoteEditorScreen(
     onShowToast: (String) -> Unit,
     onUpdateBodyWithTables: ((String, List<BodySpan>?, String, Int?, List<TableData>?) -> Unit)? = null,
     onUpdateTables: ((List<TableData>, String) -> Unit)? = null,
-    onVerifyAndRemoveLockWithOutcome: (suspend (String) -> NoteLockRemovalOutcome)? = null
+    onVerifyAndRemoveLockWithOutcome: (suspend (String) -> NoteLockRemovalOutcome)? = null,
+    onChangeProtectedNotePassword: (suspend (currentPassword: String, newPassword: String) -> ProtectedNotePasswordChangeOutcome)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isV1ReadOnly = note.isEditorReadOnly
+    val canChangeProtectedPassword =
+        note.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && note.isLocked && note.isUnlockedTemp
 
     var showActionMenu by remember { mutableStateOf(false) }
     var showColorSheet by remember { mutableStateOf(false) }
@@ -248,6 +256,7 @@ fun NoteEditorScreen(
     var showScanner by remember { mutableStateOf(false) }
     var showScanViewer by remember { mutableStateOf(false) }
     var showSetPassword by remember { mutableStateOf(false) }
+    var showChangePassword by remember(note.id) { mutableStateOf(false) }
     var showUnlockToRemove by remember { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf(false) }
     var unlockErrorMessage by remember { mutableStateOf<String?>(null) }
@@ -255,7 +264,7 @@ fun NoteEditorScreen(
     var showMoveModal by remember { mutableStateOf(false) }
     var isToolbarExpanded by remember { mutableStateOf(true) }
 
-    LaunchedEffect(isV1ReadOnly) {
+    LaunchedEffect(isV1ReadOnly, canChangeProtectedPassword) {
         if (isV1ReadOnly) {
             activeBrush = null
             showColorSheet = false
@@ -263,6 +272,9 @@ fun NoteEditorScreen(
             showTextColorTray = false
             showScanner = false
             showSetPassword = false
+        }
+        if (!canChangeProtectedPassword) {
+            showChangePassword = false
         }
     }
 
@@ -1092,6 +1104,17 @@ fun NoteEditorScreen(
                                     }
                                 }
                                 HorizontalDivider(color = AnoteColors.Divider)
+                                if (canChangeProtectedPassword) {
+                                    DropdownMenuItem(
+                                        text = { Text("Alterar senha", fontSize = 16.sp) },
+                                        trailingIcon = { Icon(Icons.Filled.Key, contentDescription = null, tint = AnoteColors.TextSecondary) },
+                                        modifier = Modifier.testTag("editor_menu_change_password"),
+                                        onClick = {
+                                            showActionMenu = false
+                                            showChangePassword = true
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Buscar na Nota", fontSize = 16.sp) },
                                     trailingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = AnoteColors.TextSecondary) },
@@ -2399,6 +2422,17 @@ fun NoteEditorScreen(
             onSavePassword = { pass, hint ->
                 onLockNoteWithPassword(pass, hint)
                 showSetPassword = false
+            }
+        )
+    }
+
+    // Change Password Dialog (V1 unlocked notes only)
+    if (showChangePassword && canChangeProtectedPassword) {
+        ChangePasswordDialog(
+            onDismiss = { showChangePassword = false },
+            onChangePassword = { currentPass, newPass ->
+                onChangeProtectedNotePassword?.invoke(currentPass, newPass)
+                    ?: ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.OperationNotAllowed)
             }
         )
     }

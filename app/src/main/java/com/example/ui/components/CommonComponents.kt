@@ -20,12 +20,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +72,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.ui.theme.AnoteColors
+import com.example.utils.NoteProtectionError
+import com.example.utils.ProtectedNotePasswordChangeOutcome
+import kotlinx.coroutines.launch
 
 @Composable
 fun AppWatermark(
@@ -776,6 +783,285 @@ private fun LabeledPasswordRow(
                 textStyle = TextStyle(fontSize = 17.sp, color = AnoteColors.TextPrimary),
                 cursorBrush = SolidColor(AnoteColors.AmberDark),
                 modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+fun ChangePasswordDialog(
+    onDismiss: () -> Unit,
+    onChangePassword: suspend (currentPassword: String, newPassword: String) -> ProtectedNotePasswordChangeOutcome
+) {
+    val scope = rememberCoroutineScope()
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var submitErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    val minLength = 6
+    val inlineValidationError = when {
+        confirmPassword.isNotEmpty() && newPassword != confirmPassword ->
+            "As novas senhas não coincidem."
+        newPassword.isNotEmpty() && currentPassword.isNotEmpty() && newPassword == currentPassword ->
+            "A nova senha deve ser diferente da senha atual."
+        newPassword.isNotEmpty() && newPassword.length < minLength ->
+            "Use pelo menos $minLength caracteres na nova senha."
+        else -> null
+    }
+    val displayedError = submitErrorMessage ?: inlineValidationError
+    val canSubmit = !isSubmitting &&
+        currentPassword.isNotEmpty() &&
+        newPassword.length >= minLength &&
+        confirmPassword == newPassword &&
+        newPassword != currentPassword
+
+    Dialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = AnoteColors.BgCard.copy(alpha = 0.98f),
+                shadowElevation = 20.dp,
+                modifier = Modifier
+                    .widthIn(max = 360.dp)
+                    .fillMaxWidth()
+                    .testTag("change_password_dialog")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(AnoteColors.Amber),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "Alterar senha da nota protegida",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Alterar senha",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AnoteColors.TextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Informe a senha atual e defina uma nova senha para proteger esta nota.",
+                        fontSize = 13.sp,
+                        color = AnoteColors.TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    ChangePasswordInputField(
+                        label = "Senha atual",
+                        placeholder = "Digite a senha atual",
+                        value = currentPassword,
+                        enabled = !isSubmitting,
+                        testTag = "change_password_current_input",
+                        onValueChange = {
+                            currentPassword = it
+                            submitErrorMessage = null
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    ChangePasswordInputField(
+                        label = "Nova senha",
+                        placeholder = "Mín. $minLength caracteres",
+                        value = newPassword,
+                        enabled = !isSubmitting,
+                        testTag = "change_password_new_input",
+                        onValueChange = {
+                            newPassword = it
+                            submitErrorMessage = null
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    ChangePasswordInputField(
+                        label = "Confirmar nova senha",
+                        placeholder = "Repita a nova senha",
+                        value = confirmPassword,
+                        enabled = !isSubmitting,
+                        testTag = "change_password_confirm_input",
+                        onValueChange = {
+                            confirmPassword = it
+                            submitErrorMessage = null
+                        }
+                    )
+
+                    if (!displayedError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = displayedError,
+                            fontSize = 12.sp,
+                            color = AnoteColors.RedDelete,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("change_password_error")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AnoteColors.Divider)
+                                .clickable(enabled = !isSubmitting, onClick = onDismiss)
+                                .testTag("change_password_cancel_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Cancelar",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AnoteColors.TextPrimary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (canSubmit) AnoteColors.AmberDark
+                                    else AnoteColors.AmberDark.copy(alpha = 0.4f)
+                                )
+                                .clickable(enabled = canSubmit) {
+                                    if (isSubmitting) return@clickable
+                                    when {
+                                        currentPassword.isEmpty() ->
+                                            submitErrorMessage = "Informe a senha atual."
+                                        newPassword.length < minLength ->
+                                            submitErrorMessage = "Use pelo menos $minLength caracteres na nova senha."
+                                        newPassword != confirmPassword ->
+                                            submitErrorMessage = "As novas senhas não coincidem."
+                                        newPassword == currentPassword ->
+                                            submitErrorMessage = "A nova senha deve ser diferente da senha atual."
+                                        else -> {
+                                            submitErrorMessage = null
+                                            isSubmitting = true
+                                            scope.launch {
+                                                val outcome = onChangePassword(currentPassword, newPassword)
+                                                isSubmitting = false
+                                                when (outcome) {
+                                                    is ProtectedNotePasswordChangeOutcome.Success -> {
+                                                        currentPassword = ""
+                                                        newPassword = ""
+                                                        confirmPassword = ""
+                                                        onDismiss()
+                                                    }
+                                                    is ProtectedNotePasswordChangeOutcome.Failure -> {
+                                                        submitErrorMessage = when (outcome.error) {
+                                                            NoteProtectionError.InvalidNewPassword ->
+                                                                if (newPassword == currentPassword) {
+                                                                    "A nova senha deve ser diferente da senha atual."
+                                                                } else {
+                                                                    "A nova senha informada é inválida."
+                                                                }
+                                                            else -> outcome.error.userMessage
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .testTag("change_password_submit_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSubmitting) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "Alterar",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangePasswordInputField(
+    label: String,
+    placeholder: String,
+    value: String,
+    enabled: Boolean,
+    testTag: String,
+    onValueChange: (String) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = AnoteColors.TextSecondary,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(AnoteColors.BgGrouped)
+                .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = AnoteColors.TextSecondary,
+                    fontSize = 15.sp
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),
+                cursorBrush = SolidColor(AnoteColors.AmberDark),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(testTag)
             )
         }
     }

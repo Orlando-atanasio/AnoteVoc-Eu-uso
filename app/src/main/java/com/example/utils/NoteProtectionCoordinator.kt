@@ -35,6 +35,7 @@ sealed class NoteProtectionError(val userMessage: String) {
     data object OperationNotAllowed : NoteProtectionError("Esta operação não é permitida para o estado atual da nota.")
     data object ConcurrentModification : NoteProtectionError("Os dados de proteção da nota foram alterados. Tente novamente.")
     data object PayloadTooLarge : NoteProtectionError("O conteúdo da nota excede o limite suportado para proteção.")
+    data object InvalidNewPassword : NoteProtectionError("A nova senha informada é inválida.")
 }
 
 sealed class NoteUnlockOutcome {
@@ -66,6 +67,15 @@ sealed class ProtectedNoteSaveOutcome {
     ) : ProtectedNoteSaveOutcome()
 
     data class Failure(val error: NoteProtectionError) : ProtectedNoteSaveOutcome()
+}
+
+sealed class ProtectedNotePasswordChangeOutcome {
+    data class Success(
+        val sessionGeneration: Long,
+        val sessionPreserved: Boolean = true
+    ) : ProtectedNotePasswordChangeOutcome()
+
+    data class Failure(val error: NoteProtectionError) : ProtectedNotePasswordChangeOutcome()
 }
 
 /**
@@ -583,6 +593,73 @@ object NoteProtectionCoordinator {
             throw NoteProtectionFailureException(mapCryptoExceptionForUnlock(ex))
         } catch (_: OutOfMemoryError) {
             throw NoteProtectionFailureException(NoteProtectionError.PayloadTooLarge)
+        } catch (_: Exception) {
+            throw NoteProtectionFailureException(NoteProtectionError.PersistenceFailed)
+        }
+    }
+
+    /**
+     * Rotaciona exclusivamente a proteção criptográfica da DEK no envelope V1 usando
+     * [CryptoManager.rewrapEnvelopePassword], sem decifrar ou recifrar o conteúdo da nota.
+     */
+    internal fun rewrapV1EnvelopePassword(
+        noteId: String,
+        existingEnvelopeJson: String,
+        currentPasswordChars: CharArray,
+        newPasswordChars: CharArray,
+        newIterations: Int = CryptoConfig.DEFAULT_PBKDF2_ITERATIONS
+    ): String {
+        if (noteId.isBlank()) {
+            throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+        }
+        if (existingEnvelopeJson.isBlank()) {
+            throw NoteProtectionFailureException(NoteProtectionError.InvalidEnvelope)
+        }
+        if (newPasswordChars.isEmpty()) {
+            throw NoteProtectionFailureException(NoteProtectionError.InvalidNewPassword)
+        }
+        try {
+            CryptoManager.wipe(CryptoManager.encodeCharsToUtf8Strict(newPasswordChars))
+        } catch (_: CryptoException) {
+            throw NoteProtectionFailureException(NoteProtectionError.InvalidNewPassword)
+        }
+
+        val existingEnvelope = try {
+            CryptoManager.parseEncryptedNoteEnvelopeJson(existingEnvelopeJson).also {
+                CryptoManager.validateEncryptedNoteEnvelope(it)
+            }
+        } catch (_: CryptoException.UnsupportedCryptoVersionException) {
+            throw NoteProtectionFailureException(NoteProtectionError.UnsupportedCryptoVersion)
+        } catch (_: CryptoException) {
+            throw NoteProtectionFailureException(NoteProtectionError.InvalidEnvelope)
+        }
+
+        if (currentPasswordChars.isEmpty()) {
+            throw NoteProtectionFailureException(NoteProtectionError.AuthenticationFailed)
+        }
+        try {
+            CryptoManager.wipe(CryptoManager.encodeCharsToUtf8Strict(currentPasswordChars))
+        } catch (_: CryptoException) {
+            throw NoteProtectionFailureException(NoteProtectionError.AuthenticationFailed)
+        }
+
+        return try {
+            val rotatedEnvelope = CryptoManager.rewrapEnvelopePassword(
+                noteId = noteId,
+                envelope = existingEnvelope,
+                currentPassword = currentPasswordChars,
+                newPassword = newPasswordChars,
+                newIterations = newIterations
+            )
+            CryptoManager.validateEncryptedNoteEnvelope(rotatedEnvelope)
+            val rotatedJson = CryptoManager.toJson(rotatedEnvelope)
+            // Garante round-trip estrutural estrito antes da persistência no SQLite
+            CryptoManager.parseEncryptedNoteEnvelopeJson(rotatedJson)
+            rotatedJson
+        } catch (ex: NoteProtectionFailureException) {
+            throw ex
+        } catch (ex: CryptoException) {
+            throw NoteProtectionFailureException(mapCryptoExceptionForUnlock(ex))
         } catch (_: Exception) {
             throw NoteProtectionFailureException(NoteProtectionError.PersistenceFailed)
         }

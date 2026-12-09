@@ -140,6 +140,24 @@ interface NoteDao {
         dateCategory: String,
         hasScan: Boolean
     ): Int
+
+    @Query(
+        """
+        UPDATE notes SET
+            encryptedEnvelopeJson = :newEnvelopeJson
+        WHERE id = :id
+          AND isLocked = 1
+          AND cryptoVersion = 1
+          AND lockSalt IS NULL
+          AND lockHash IS NULL
+          AND encryptedEnvelopeJson = :expectedEnvelopeJson
+        """
+    )
+    suspend fun updateProtectedEnvelopePasswordV1(
+        id: String,
+        expectedEnvelopeJson: String,
+        newEnvelopeJson: String
+    ): Int
 }
 
 @Database(

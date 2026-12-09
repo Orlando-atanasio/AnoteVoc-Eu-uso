@@ -22,6 +22,7 @@ import com.example.utils.NoteSessionClosedException
 import com.example.utils.NoteSessionVault
 import com.example.utils.NoteSessionVaultClosedException
 import com.example.utils.NoteUnlockOutcome
+import com.example.utils.ProtectedNotePasswordChangeOutcome
 import com.example.utils.ProtectedNotePayloadV1
 import com.example.utils.ProtectedNoteSaveOutcome
 import kotlinx.coroutines.CancellationException
@@ -110,6 +111,15 @@ class NotesRepository @VisibleForTesting internal constructor(
 
     @VisibleForTesting
     internal var onBeforeConditionalReadInvalidationForTest: ((noteId: String, generation: Long) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onAfterPasswordRewrapBeforeTransactionForTest: (suspend (noteId: String) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onInsidePasswordChangeTransactionBeforeWriteForTest: ((noteId: String) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var onAfterPasswordChangeCommitBeforeSessionUpdateForTest: ((noteId: String) -> Unit)? = null
 
     companion object {
         const val TRASH_RETENTION_DAYS = 30L
@@ -1150,6 +1160,259 @@ class NotesRepository @VisibleForTesting internal constructor(
             return ProtectedNoteSaveOutcome.Success(
                 savedNote = updatedDomainNote,
                 sessionGeneration = activeGeneration
+            )
+        } finally {
+            inFlightCommittedFingerprints.remove(noteId, inFlightMarker)
+        }
+    }
+
+    /**
+     * Altera exclusivamente a senha que protege a DEK de uma nota V1 desbloqueada em sessão ativa,
+     * preservando DEK, ciphertext do conteúdo, payload em memória, metadados e geração da sessão.
+     */
+    suspend fun changeProtectedNoteV1Password(
+        noteId: String,
+        currentPassword: String,
+        newPassword: String,
+        expectedSessionGeneration: Long? = null
+    ): ProtectedNotePasswordChangeOutcome {
+        if (noteId.isBlank()) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.NoteNotFound)
+        }
+        if (expectedSessionGeneration != null && expectedSessionGeneration <= 0L) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
+        }
+        if (isVaultClosed) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
+        }
+
+        val currentChars = currentPassword.toCharArray()
+        val newChars = newPassword.toCharArray()
+        return try {
+            noteMutex(noteId).withLock {
+                changeProtectedNoteV1PasswordMutexHeld(
+                    noteId = noteId,
+                    currentChars = currentChars,
+                    newChars = newChars,
+                    expectedSessionGeneration = expectedSessionGeneration
+                )
+            }
+        } finally {
+            CryptoManager.wipeChars(currentChars, newChars)
+        }
+    }
+
+    private suspend fun changeProtectedNoteV1PasswordMutexHeld(
+        noteId: String,
+        currentChars: CharArray,
+        newChars: CharArray,
+        expectedSessionGeneration: Long?
+    ): ProtectedNotePasswordChangeOutcome {
+        val activeGeneration: Long
+        val currentPayload: ProtectedNotePayloadV1
+        val expectedSessionFingerprint: String
+        val startGlobalEpoch: Long
+        val startNoteVersion: Long
+        synchronized(sessionLock) {
+            if (isVaultClosed) {
+                return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
+            }
+            val gen = noteSessionGenerations[noteId]
+            val payload = unlockedPayloads.value[noteId]
+            val fingerprint = noteSessionEnvelopeFingerprints[noteId]
+            if (gen == null ||
+                gen <= 0L ||
+                payload == null ||
+                fingerprint.isNullOrBlank() ||
+                !sessionVault.hasActiveSession(noteId)
+            ) {
+                return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
+            }
+            if (expectedSessionGeneration != null && gen != expectedSessionGeneration) {
+                return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
+            }
+            activeGeneration = gen
+            currentPayload = payload
+            expectedSessionFingerprint = fingerprint
+            startGlobalEpoch = lockAllEpoch.get()
+            startNoteVersion = noteLockVersion(noteId).get()
+        }
+
+        val initialEntity = try {
+            withContext(Dispatchers.IO) { noteDao.getById(noteId) }
+        } catch (ex: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        } catch (_: Throwable) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        } ?: return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.NoteNotFound)
+
+        if (!initialEntity.isLocked) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.OperationNotAllowed)
+        }
+        if (initialEntity.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1) {
+            return ProtectedNotePasswordChangeOutcome.Failure(
+                if (initialEntity.cryptoVersion == 0) NoteProtectionError.OperationNotAllowed
+                else NoteProtectionError.UnsupportedCryptoVersion
+            )
+        }
+        val expectedEnvelopeJson = initialEntity.encryptedEnvelopeJson
+        if (expectedEnvelopeJson.isNullOrBlank() ||
+            initialEntity.lockSalt != null ||
+            initialEntity.lockHash != null
+        ) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.InvalidEnvelope)
+        }
+
+        val dbFingerprint = computeEnvelopeFingerprint(expectedEnvelopeJson)
+        if (dbFingerprint != expectedSessionFingerprint) {
+            invalidateSessionIfGenerationMatches(noteId, activeGeneration)
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.ConcurrentModification)
+        }
+
+        try {
+            val parsed = CryptoManager.parseEncryptedNoteEnvelopeJson(expectedEnvelopeJson)
+            CryptoManager.validateEncryptedNoteEnvelope(parsed)
+        } catch (_: com.example.utils.CryptoException.UnsupportedCryptoVersionException) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.UnsupportedCryptoVersion)
+        } catch (_: com.example.utils.CryptoException) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.InvalidEnvelope)
+        }
+
+        val newEnvelopeJson = try {
+            withContext(Dispatchers.Default) {
+                NoteProtectionCoordinator.rewrapV1EnvelopePassword(
+                    noteId = noteId,
+                    existingEnvelopeJson = expectedEnvelopeJson,
+                    currentPasswordChars = currentChars,
+                    newPasswordChars = newChars,
+                    newIterations = kdfIterations
+                )
+            }
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: NoteProtectionFailureException) {
+            return ProtectedNotePasswordChangeOutcome.Failure(ex.error)
+        } catch (_: Throwable) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.AuthenticationFailed)
+        }
+
+        try {
+            onAfterPasswordRewrapBeforeTransactionForTest?.invoke(noteId)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: NoteProtectionFailureException) {
+            return ProtectedNotePasswordChangeOutcome.Failure(ex.error)
+        } catch (_: Throwable) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.PersistenceFailed)
+        }
+
+        val stillActiveBeforeTransaction = synchronized(sessionLock) {
+            !isVaultClosed &&
+                lockAllEpoch.get() == startGlobalEpoch &&
+                noteLockVersion(noteId).get() == startNoteVersion &&
+                noteSessionGenerations[noteId] == activeGeneration &&
+                noteSessionEnvelopeFingerprints[noteId] == expectedSessionFingerprint &&
+                sessionVault.hasActiveSession(noteId)
+        }
+        if (!stillActiveBeforeTransaction) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
+        }
+
+        val newEnvelopeFingerprint = computeEnvelopeFingerprint(newEnvelopeJson)
+        val inFlightMarker = InFlightCommittedState(
+            generation = activeGeneration,
+            fingerprint = newEnvelopeFingerprint,
+            payload = currentPayload
+        )
+        try {
+            try {
+                withContext(Dispatchers.IO) {
+                    db.withTransaction {
+                        onInsidePasswordChangeTransactionBeforeWriteForTest?.invoke(noteId)
+                        val fresh = noteDao.getById(noteId)
+                            ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+                        val freshEnvelope = fresh.encryptedEnvelopeJson
+                        if (!fresh.isLocked ||
+                            fresh.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1 ||
+                            fresh.lockSalt != null ||
+                            fresh.lockHash != null ||
+                            freshEnvelope != expectedEnvelopeJson ||
+                            computeEnvelopeFingerprint(freshEnvelope) != expectedSessionFingerprint
+                        ) {
+                            throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
+                        }
+                        val validBeforeWrite = synchronized(sessionLock) {
+                            !isVaultClosed &&
+                                lockAllEpoch.get() == startGlobalEpoch &&
+                                noteLockVersion(noteId).get() == startNoteVersion &&
+                                noteSessionGenerations[noteId] == activeGeneration &&
+                                noteSessionEnvelopeFingerprints[noteId] == expectedSessionFingerprint &&
+                                sessionVault.hasActiveSession(noteId)
+                        }
+                        if (!validBeforeWrite) {
+                            throw NoteProtectionFailureException(NoteProtectionError.SessionClosed)
+                        }
+                        val updatedRows = noteDao.updateProtectedEnvelopePasswordV1(
+                            id = noteId,
+                            expectedEnvelopeJson = expectedEnvelopeJson,
+                            newEnvelopeJson = newEnvelopeJson
+                        )
+                        if (updatedRows != 1) {
+                            throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
+                        }
+                        val validAtCommit = synchronized(sessionLock) {
+                            !isVaultClosed &&
+                                lockAllEpoch.get() == startGlobalEpoch &&
+                                noteLockVersion(noteId).get() == startNoteVersion &&
+                                noteSessionGenerations[noteId] == activeGeneration &&
+                                noteSessionEnvelopeFingerprints[noteId] == expectedSessionFingerprint &&
+                                sessionVault.hasActiveSession(noteId)
+                        }
+                        if (!validAtCommit) {
+                            throw NoteProtectionFailureException(NoteProtectionError.SessionClosed)
+                        }
+                        inFlightCommittedFingerprints[noteId] = inFlightMarker
+                    }
+                }
+            } catch (ex: NoteProtectionFailureException) {
+                if (ex.error == NoteProtectionError.ConcurrentModification) {
+                    invalidateSessionIfGenerationMatches(noteId, activeGeneration)
+                }
+                return ProtectedNotePasswordChangeOutcome.Failure(ex.error)
+            } catch (ex: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.PersistenceFailed)
+            } catch (_: Throwable) {
+                return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.PersistenceFailed)
+            }
+
+            try {
+                onAfterPasswordChangeCommitBeforeSessionUpdateForTest?.invoke(noteId)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (_: Throwable) {
+                // Ignora falha do hook; a decisão baseia-se no estado real da sessão.
+            }
+
+            val sessionPreserved = synchronized(sessionLock) {
+                if (isVaultClosed ||
+                    lockAllEpoch.get() != startGlobalEpoch ||
+                    noteLockVersion(noteId).get() != startNoteVersion ||
+                    noteSessionGenerations[noteId] != activeGeneration ||
+                    noteSessionEnvelopeFingerprints[noteId] != expectedSessionFingerprint ||
+                    !sessionVault.hasActiveSession(noteId)
+                ) {
+                    false
+                } else {
+                    noteSessionEnvelopeFingerprints[noteId] = newEnvelopeFingerprint
+                    true
+                }
+            }
+
+            return ProtectedNotePasswordChangeOutcome.Success(
+                sessionGeneration = activeGeneration,
+                sessionPreserved = sessionPreserved
             )
         } finally {
             inFlightCommittedFingerprints.remove(noteId, inFlightMarker)

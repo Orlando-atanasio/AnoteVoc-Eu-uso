@@ -320,6 +320,9 @@ fun AnoteVoceRoot(
                         onVerifyAndRemoveLockWithOutcome = { pass ->
                             viewModel.verifyAndRemoveNoteLockWithOutcome(activeNote, pass)
                         },
+                        onChangeProtectedNotePassword = { currentPass, newPass ->
+                            viewModel.changeProtectedNoteV1Password(activeNote.id, currentPass, newPass)
+                        },
                         onDeleteNote = { viewModel.softDeleteNote(activeNote.id) },
                         onMoveNote = { target -> viewModel.moveSingleNote(activeNote.id, target) },
                         onNewNote = { viewModel.createNewNote(currentFolderId) },

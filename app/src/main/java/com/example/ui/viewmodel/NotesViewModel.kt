@@ -30,6 +30,7 @@ import com.example.utils.NoteProtectionError
 import com.example.utils.NoteSessionVault
 import com.example.utils.NoteUnlockOutcome
 import com.example.utils.ParsedBackup
+import com.example.utils.ProtectedNotePasswordChangeOutcome
 import com.example.utils.ProtectedNoteSaveOutcome
 import com.example.utils.SmartSearch
 import kotlinx.coroutines.Dispatchers
@@ -931,6 +932,68 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun verifyAndRemoveNoteLock(note: Note, password: String): Boolean =
         verifyAndRemoveNoteLockWithOutcome(note, password) is NoteLockRemovalOutcome.Success
+
+    suspend fun changeProtectedNoteV1Password(
+        noteId: String,
+        currentPassword: String,
+        newPassword: String,
+        expectedSessionGeneration: Long? = null
+    ): ProtectedNotePasswordChangeOutcome {
+        registerUserActivity()
+        val activeNote = findActiveNote(noteId)
+        val expectedGen = expectedSessionGeneration ?: activeV1SessionGenerations[noteId]
+        if (activeNote != null) {
+            if (!activeNote.isLocked || activeNote.cryptoVersion != CryptoConfig.CRYPTO_VERSION_V1) {
+                return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.OperationNotAllowed)
+            }
+            if (!activeNote.isUnlockedTemp ||
+                !repository.isSessionActiveForNote(noteId) ||
+                (expectedGen ?: 0L) <= 0L
+            ) {
+                return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
+            }
+        } else if ((expectedGen ?: 0L) <= 0L) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
+        }
+
+        if (newPassword.length < 6 || newPassword == currentPassword) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.InvalidNewPassword)
+        }
+
+        val outcome = repository.changeProtectedNoteV1Password(
+            noteId = noteId,
+            currentPassword = currentPassword,
+            newPassword = newPassword,
+            expectedSessionGeneration = expectedGen
+        )
+
+        when (outcome) {
+            is ProtectedNotePasswordChangeOutcome.Success -> {
+                if (outcome.sessionPreserved && repository.isSessionActiveForNote(noteId)) {
+                    resetAutoLockTimer()
+                    showToast("Senha alterada com sucesso.")
+                } else {
+                    showToast("Senha alterada com sucesso. A sessão foi encerrada; desbloqueie novamente para continuar.")
+                    closeProtectedEditorOnSessionLoss(noteId, expectedGen)
+                }
+            }
+            is ProtectedNotePasswordChangeOutcome.Failure -> {
+                when (outcome.error) {
+                    NoteProtectionError.SessionClosed,
+                    NoteProtectionError.ConcurrentModification -> {
+                        showToast(PROTECTED_SESSION_LOST_MESSAGE)
+                        closeProtectedEditorOnSessionLoss(noteId, expectedGen)
+                    }
+                    NoteProtectionError.NoteNotFound -> {
+                        showToast(outcome.error.userMessage)
+                        closeProtectedEditorOnSessionLoss(noteId, expectedGen)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        return outcome
+    }
 
     fun lockNote(noteId: String) {
         activeV1SessionGenerations.remove(noteId)
