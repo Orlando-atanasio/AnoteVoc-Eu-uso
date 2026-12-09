@@ -1,0 +1,140 @@
+================================================================================
+VALIDAÇÃO FINAL — EVIDÊNCIAS DA ETAPA 2B.3 (v2, sem operações Git)
+================================================================================
+Data/Hora (UTC): 2026-12-09 00:55:32 UTC (+00:00)
+Data/Hora (Local): 2026-12-08 16:55:32 PST (-08:00)
+Commit de referência esperado: de2f72c7ec3bf3eb3e7d779480d7c30ea45d5d7c
+
+--------------------------------------------------------------------------------
+PASSO 0 — CONFERÊNCIA DE INTEGRIDADE DO CÓDIGO E AMBIENTE
+--------------------------------------------------------------------------------
+$ sha256sum app/src/test/java/com/example/Etapa2B3ProtectedEditingTest.kt app/src/test/java/com/example/Etapa2B2cSecurityAndConcurrencyTest.kt
+908fff638111096262067e85b251dae69c28720a554577911d06116b41a1eea5  app/src/test/java/com/example/Etapa2B3ProtectedEditingTest.kt
+e8c9d6b5960a5a93e2f4fca586f25265766a119c70b3bc3344ff685c53a6794b  app/src/test/java/com/example/Etapa2B2cSecurityAndConcurrencyTest.kt
+
+$ find app/src/main -type f | LC_ALL=C sort | xargs sha256sum | sha256sum
+febb9e0f4969c5291812419a7e84d27bb92750fc67eca5856f473bcec49d6cc2  -
+Arquivos em app/src/main: 70
+
+$ find app/src/test -type f | LC_ALL=C sort | xargs sha256sum | sha256sum
+8352fa6d0443450a134dddcfb88d04dc21cdeb948d014a707742acd7d079850d  -
+Arquivos em app/src/test: 13
+
+Comparação com os hashes esperados:
+  - Etapa2B3ProtectedEditingTest.kt:
+      Esperado: 908fff638111096262067e85b251dae69c28720a554577911d06116b41a1eea5
+      Obtido:   908fff638111096262067e85b251dae69c28720a554577911d06116b41a1eea5 [MATCH]
+  - Etapa2B2cSecurityAndConcurrencyTest.kt:
+      Esperado: e8c9d6b5960a5a93e2f4fca586f25265766a119c70b3bc3344ff685c53a6794b
+      Obtido:   e8c9d6b5960a5a93e2f4fca586f25265766a119c70b3bc3344ff685c53a6794b [MATCH]
+  - Agregado app/src/main (70 arquivos):
+      Esperado: febb9e0f4969c5291812419a7e84d27bb92750fc67eca5856f473bcec49d6cc2
+      Obtido:   febb9e0f4969c5291812419a7e84d27bb92750fc67eca5856f473bcec49d6cc2 [MATCH]
+  - Agregado app/src/test (13 arquivos):
+      Esperado: 8352fa6d0443450a134dddcfb88d04dc21cdeb948d014a707742acd7d079850d
+      Obtido:   8352fa6d0443450a134dddcfb88d04dc21cdeb948d014a707742acd7d079850d [MATCH]
+
+$ ./gradlew --version
+
+------------------------------------------------------------
+Gradle 9.3.1
+------------------------------------------------------------
+
+Build time:    2026-01-29 14:15:01 UTC
+Revision:      44f4e8d3122ee6e7cbf5a248d7e20b4ca666bda3
+
+Kotlin:        2.2.21
+Groovy:        4.0.29
+Ant:           Apache Ant(TM) version 1.10.15 compiled on August 25 2024
+Launcher JVM:  21.0.13.1 (Eclipse Adoptium 21.0.13.1+2-LTS)
+Daemon JVM:    /usr/lib/jvm/temurin-21-jdk-amd64 (no Daemon JVM specified, using current Java home)
+OS:            Linux 4.19.0-gvisor amd64
+
+
+--------------------------------------------------------------------------------
+PASSO 1 — PRESERVAÇÃO DA EVIDÊNCIA ANTERIOR
+--------------------------------------------------------------------------------
+Movido:
+  de:   evidencias/etapa-2b-3-correcao/xml/TEST-com.example.Etapa2B2cSecurityAndConcurrencyTest.xml
+  para: evidencias/etapa-2b-3-correcao/xml/historico/TEST-com.example.Etapa2B2cSecurityAndConcurrencyTest.D1_v1-falha-anterior.xml
+
+--------------------------------------------------------------------------------
+PASSO 2 — COMANDO EXECUTADO E SAÍDA COMPLETA DO GRADLE
+--------------------------------------------------------------------------------
+Comando:
+./gradlew --console=plain :app:testDebugUnitTest --rerun --tests com.example.Etapa2B3ProtectedEditingTest --tests com.example.Etapa2B2cSecurityAndConcurrencyTest
+
+Exit code: 0
+
+Saída completa real do Gradle:
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :app:kspDebugKotlin UP-TO-DATE
+> Task :app:compileDebugKotlin UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:compileDebugNavigationResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest
+> Task :app:mergeDebugAssets UP-TO-DATE
+> Task :app:packageDebugUnitTestForUnitTest
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:processDebugUnitTestManifest
+> Task :app:processDebugJavaRes UP-TO-DATE
+> Task :app:generateDebugUnitTestConfig
+> Task :app:kspDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processDebugUnitTestJavaRes
+> Task :app:testDebugUnitTest
+
+BUILD SUCCESSFUL in 7m 2s
+30 actionable tasks: 10 executed, 20 up-to-date
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.3.1/userguide/configuration_cache_enabling.html
+
+--------------------------------------------------------------------------------
+PASSO 3 — RESUMO POR SUÍTE (LIDO DOS XMLs GERADOS)
+--------------------------------------------------------------------------------
+1) com.example.Etapa2B3ProtectedEditingTest
+   Arquivo: app/build/test-results/testDebugUnitTest/TEST-com.example.Etapa2B3ProtectedEditingTest.xml
+   Cabeçalho XML: <testsuite name="com.example.Etapa2B3ProtectedEditingTest" tests="29" skipped="0" failures="0" errors="0" timestamp="2026-12-09T00:50:54.774Z" hostname="localhost" time="249.123">
+   Totais: tests=29, skipped=0, failures=0, errors=0
+   Casos-chave conferidos:
+  <testcase name="G6_viewModel_handlesConcurrentModification_clearsFallbackAndPreservesExternalUpdate" classname="com.example.Etapa2B3ProtectedEditingTest" time="31.838"/>
+  <testcase name="H5_multiInstanceInvalidation propagates external V1 envelope update to another Room instance" classname="com.example.Etapa2B3ProtectedEditingTest" time="9.422"/>
+  <testcase name="H2_notesFlow detects external envelope change via observeAll invalidates session and never restores stale payload" classname="com.example.Etapa2B3ProtectedEditingTest" time="8.268"/>
+  <testcase name="G3_ViewModel handles ConcurrentModification by invalidating session clearing fallback and returning to notes list" classname="com.example.Etapa2B3ProtectedEditingTest" time="20.559"/>
+  <testcase name="H3_saveProtectedNoteV1 rejects stale full snapshot with OperationNotAllowed without modifying V1 envelope" classname="com.example.Etapa2B3ProtectedEditingTest" time="4.642"/>
+  <testcase name="H4_delayed read invalidation for old generation never invalidates newer active session" classname="com.example.Etapa2B3ProtectedEditingTest" time="5.827"/>
+  <testcase name="H1_getNoteById detects external envelope change invalidates divergent session and recovers on re-unlock" classname="com.example.Etapa2B3ProtectedEditingTest" time="6.551"/>
+  <testcase name="E3_barrier race edit vs verifyAndRemoveNoteLockWithOutcome yields single consistent outcome" classname="com.example.Etapa2B3ProtectedEditingTest" time="12.967"/>
+
+2) com.example.Etapa2B2cSecurityAndConcurrencyTest
+   Arquivo: app/build/test-results/testDebugUnitTest/TEST-com.example.Etapa2B2cSecurityAndConcurrencyTest.xml
+   Cabeçalho XML: <testsuite name="com.example.Etapa2B2cSecurityAndConcurrencyTest" tests="20" skipped="0" failures="0" errors="0" timestamp="2026-12-09T00:48:34.440Z" hostname="localhost" time="140.293">
+   Totais: tests=20, skipped=0, failures=0, errors=0
+   Caso-chave conferido:
+  <testcase name="D1_v1 unlocked note allows encrypted edits in ViewModel and wipes history on lock" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="14.996"/>
+
+--------------------------------------------------------------------------------
+PASSO 4 — CÓPIA DOS XMLs DE EVIDÊNCIA
+--------------------------------------------------------------------------------
+Copiados sem alteração de conteúdo para evidencias/etapa-2b-3-correcao/xml/:
+582cc2d3f6569a011797f96fdf51020e22a9e3ab12102c238eec2b9361c14697  evidencias/etapa-2b-3-correcao/xml/TEST-com.example.Etapa2B3ProtectedEditingTest.xml
+d8ea3dec0bbe9a7769cff8a34748b8677f9fd49e3d340b7b0d6a76b4fe4ef7cf  evidencias/etapa-2b-3-correcao/xml/TEST-com.example.Etapa2B2cSecurityAndConcurrencyTest.xml
