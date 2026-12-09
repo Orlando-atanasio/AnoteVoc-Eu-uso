@@ -72,8 +72,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.ui.theme.AnoteColors
+import com.example.utils.NoteProtectionCoordinator
 import com.example.utils.NoteProtectionError
 import com.example.utils.ProtectedNotePasswordChangeOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -633,7 +635,7 @@ fun SetPasswordSheet(
     var hint by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
 
-    val minLength = 6
+    val minLength = NoteProtectionCoordinator.MIN_PROTECTED_PASSWORD_LENGTH
     val isValid = password.length >= minLength && password == verify
 
     ModalBottomSheet(
@@ -800,7 +802,7 @@ fun ChangePasswordDialog(
     var isSubmitting by remember { mutableStateOf(false) }
     var submitErrorMessage by remember { mutableStateOf<String?>(null) }
 
-    val minLength = 6
+    val minLength = NoteProtectionCoordinator.MIN_PROTECTED_PASSWORD_LENGTH
     val inlineValidationError = when {
         confirmPassword.isNotEmpty() && newPassword != confirmPassword ->
             "As novas senhas não coincidem."
@@ -968,26 +970,33 @@ fun ChangePasswordDialog(
                                             submitErrorMessage = null
                                             isSubmitting = true
                                             scope.launch {
-                                                val outcome = onChangePassword(currentPassword, newPassword)
-                                                isSubmitting = false
-                                                when (outcome) {
-                                                    is ProtectedNotePasswordChangeOutcome.Success -> {
-                                                        currentPassword = ""
-                                                        newPassword = ""
-                                                        confirmPassword = ""
-                                                        onDismiss()
-                                                    }
-                                                    is ProtectedNotePasswordChangeOutcome.Failure -> {
-                                                        submitErrorMessage = when (outcome.error) {
-                                                            NoteProtectionError.InvalidNewPassword ->
-                                                                if (newPassword == currentPassword) {
-                                                                    "A nova senha deve ser diferente da senha atual."
-                                                                } else {
-                                                                    "A nova senha informada é inválida."
-                                                                }
-                                                            else -> outcome.error.userMessage
+                                                try {
+                                                    when (val outcome = onChangePassword(currentPassword, newPassword)) {
+                                                        is ProtectedNotePasswordChangeOutcome.Success -> {
+                                                            currentPassword = ""
+                                                            newPassword = ""
+                                                            confirmPassword = ""
+                                                            onDismiss()
+                                                        }
+                                                        is ProtectedNotePasswordChangeOutcome.Failure -> {
+                                                            submitErrorMessage = when (outcome.error) {
+                                                                NoteProtectionError.InvalidNewPassword ->
+                                                                    if (newPassword == currentPassword) {
+                                                                        "A nova senha deve ser diferente da senha atual."
+                                                                    } else {
+                                                                        "A nova senha informada é inválida."
+                                                                    }
+                                                                else -> outcome.error.userMessage
+                                                            }
                                                         }
                                                     }
+                                                } catch (ex: CancellationException) {
+                                                    throw ex
+                                                } catch (_: Exception) {
+                                                    submitErrorMessage =
+                                                        "Não foi possível concluir a alteração de senha. Tente novamente."
+                                                } finally {
+                                                    isSubmitting = false
                                                 }
                                             }
                                         }

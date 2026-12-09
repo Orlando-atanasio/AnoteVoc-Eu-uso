@@ -956,7 +956,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
         }
 
-        if (newPassword.length < 6 || newPassword == currentPassword) {
+        if (newPassword.length < com.example.utils.NoteProtectionCoordinator.MIN_PROTECTED_PASSWORD_LENGTH ||
+            newPassword == currentPassword
+        ) {
             return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.InvalidNewPassword)
         }
 

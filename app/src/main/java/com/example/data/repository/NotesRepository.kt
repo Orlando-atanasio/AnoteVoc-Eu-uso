@@ -1179,6 +1179,9 @@ class NotesRepository @VisibleForTesting internal constructor(
         if (noteId.isBlank()) {
             return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.NoteNotFound)
         }
+        if (newPassword.length < NoteProtectionCoordinator.MIN_PROTECTED_PASSWORD_LENGTH) {
+            return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.InvalidNewPassword)
+        }
         if (expectedSessionGeneration != null && expectedSessionGeneration <= 0L) {
             return ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.SessionClosed)
         }

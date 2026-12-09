@@ -121,6 +121,7 @@ internal class NoteProtectionFailureException(
 object NoteProtectionCoordinator {
     // Limite seguro considerando overhead Base64 (~33%) e o limite de ~2 MB por linha do CursorWindow SQLite no Android.
     const val MAX_PROTECTED_PAYLOAD_BYTES: Int = 1_400_000
+    const val MIN_PROTECTED_PASSWORD_LENGTH: Int = 6
 
     private val gson = GsonBuilder().disableHtmlEscaping().create()
     private val checklistType = object : TypeToken<List<ChecklistItem>>() {}.type
@@ -615,7 +616,7 @@ object NoteProtectionCoordinator {
         if (existingEnvelopeJson.isBlank()) {
             throw NoteProtectionFailureException(NoteProtectionError.InvalidEnvelope)
         }
-        if (newPasswordChars.isEmpty()) {
+        if (newPasswordChars.size < MIN_PROTECTED_PASSWORD_LENGTH) {
             throw NoteProtectionFailureException(NoteProtectionError.InvalidNewPassword)
         }
         try {

@@ -33,7 +33,9 @@ import com.example.ui.viewmodel.ViewMode
 import com.example.utils.CryptoConfig
 import com.example.utils.CryptoManager
 import com.example.utils.LockUtils
+import com.example.utils.NoteProtectionCoordinator
 import com.example.utils.NoteProtectionError
+import com.example.utils.NoteProtectionFailureException
 import com.example.utils.NoteSessionVault
 import com.example.utils.NoteUnlockOutcome
 import com.example.utils.ProtectedNotePasswordChangeOutcome
@@ -45,6 +47,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -492,6 +495,146 @@ class Etapa2B4PasswordRotationTest {
             ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.NoteNotFound),
             repository.changeProtectedNoteV1Password(v1Id, "SenhaV1!2026", "NovaV1!2026", expectedSessionGeneration = u2.sessionGeneration)
         )
+    }
+
+    @Test
+    fun `B6_repositoryAndCoordinatorRejectNewPasswordWithOneOrFiveCharsPreservingEnvelopeSessionAndDekAndAcceptSixChars`() = runBlocking {
+        assertEquals(6, NoteProtectionCoordinator.MIN_PROTECTED_PASSWORD_LENGTH)
+
+        val id = "b6-min-password-policy"
+        val oldPass = "SenhaAtual!B6"
+        seedLegacyLockedEntity(id, password = oldPass, title = "Título B6", body = "Corpo íntegro B6")
+
+        val u1 = repository.unlockAndMigrateNote(id, oldPass) as NoteUnlockOutcome.Success
+        val envBefore = db.noteDao().getById(id)!!.encryptedEnvelopeJson!!
+        val fpBefore = repository.getSessionEnvelopeFingerprintForTest(id)
+        val dekBefore = vault.withDekIfActive(id) { it.copyOf() }!!
+
+        try {
+            // 1. Nova senha com 1 caractere -> rejeitada diretamente pelo repositório sem alterar envelope, sessão ou DEK
+            val oneCharOutcome = repository.changeProtectedNoteV1Password(
+                noteId = id,
+                currentPassword = oldPass,
+                newPassword = "a",
+                expectedSessionGeneration = u1.sessionGeneration
+            )
+            assertEquals(ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.InvalidNewPassword), oneCharOutcome)
+            assertEquals(envBefore, db.noteDao().getById(id)!!.encryptedEnvelopeJson)
+            assertTrue(repository.isSessionActiveForNote(id))
+            assertTrue(vault.hasActiveSession(id))
+            assertEquals(u1.sessionGeneration, repository.getCurrentSessionGenerationForTest(id))
+            assertEquals(fpBefore, repository.getSessionEnvelopeFingerprintForTest(id))
+            val dekAfterOneChar = vault.withDekIfActive(id) { it.copyOf() }!!
+            try {
+                assertArrayEquals(dekBefore, dekAfterOneChar)
+            } finally {
+                CryptoManager.wipe(dekAfterOneChar)
+            }
+
+            // 2. Nova senha com 5 caracteres -> rejeitada diretamente pelo repositório sem alterar envelope, sessão ou DEK
+            val fiveCharOutcome = repository.changeProtectedNoteV1Password(
+                noteId = id,
+                currentPassword = oldPass,
+                newPassword = "12345",
+                expectedSessionGeneration = u1.sessionGeneration
+            )
+            assertEquals(ProtectedNotePasswordChangeOutcome.Failure(NoteProtectionError.InvalidNewPassword), fiveCharOutcome)
+            assertEquals(envBefore, db.noteDao().getById(id)!!.encryptedEnvelopeJson)
+            assertTrue(repository.isSessionActiveForNote(id))
+            assertTrue(vault.hasActiveSession(id))
+            assertEquals(u1.sessionGeneration, repository.getCurrentSessionGenerationForTest(id))
+            assertEquals(fpBefore, repository.getSessionEnvelopeFingerprintForTest(id))
+            val dekAfterFiveChar = vault.withDekIfActive(id) { it.copyOf() }!!
+            try {
+                assertArrayEquals(dekBefore, dekAfterFiveChar)
+            } finally {
+                CryptoManager.wipe(dekAfterFiveChar)
+            }
+
+            // 3. Coordenador também rejeita 1 e 5 caracteres e aceita 6 caracteres
+            val oldChars = oldPass.toCharArray()
+            val oneChar = "x".toCharArray()
+            val fiveChars = "12345".toCharArray()
+            val sixChars = "123456".toCharArray()
+            try {
+                val exOne = try {
+                    NoteProtectionCoordinator.rewrapV1EnvelopePassword(
+                        noteId = id,
+                        existingEnvelopeJson = envBefore,
+                        currentPasswordChars = oldChars,
+                        newPasswordChars = oneChar,
+                        newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+                    )
+                    null
+                } catch (e: NoteProtectionFailureException) {
+                    e
+                }
+                assertEquals(NoteProtectionError.InvalidNewPassword, exOne?.error)
+
+                val exFive = try {
+                    NoteProtectionCoordinator.rewrapV1EnvelopePassword(
+                        noteId = id,
+                        existingEnvelopeJson = envBefore,
+                        currentPasswordChars = oldChars,
+                        newPasswordChars = fiveChars,
+                        newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+                    )
+                    null
+                } catch (e: NoteProtectionFailureException) {
+                    e
+                }
+                assertEquals(NoteProtectionError.InvalidNewPassword, exFive?.error)
+
+                val coordSixJson = NoteProtectionCoordinator.rewrapV1EnvelopePassword(
+                    noteId = id,
+                    existingEnvelopeJson = envBefore,
+                    currentPasswordChars = oldChars,
+                    newPasswordChars = sixChars,
+                    newIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
+                )
+                assertNotEquals(envBefore, coordSixJson)
+            } finally {
+                CryptoManager.wipeChars(oldChars, oneChar, fiveChars, sixChars)
+            }
+
+            // 4. Nova senha com exatamente 6 caracteres -> aceita diretamente no repositório preservando sessão e DEK
+            val sixCharPass = "123456"
+            val sixCharOutcome = repository.changeProtectedNoteV1Password(
+                noteId = id,
+                currentPassword = oldPass,
+                newPassword = sixCharPass,
+                expectedSessionGeneration = u1.sessionGeneration
+            )
+            assertEquals(
+                ProtectedNotePasswordChangeOutcome.Success(
+                    sessionGeneration = u1.sessionGeneration,
+                    sessionPreserved = true
+                ),
+                sixCharOutcome
+            )
+
+            val envAfter = db.noteDao().getById(id)!!.encryptedEnvelopeJson!!
+            assertNotEquals(envBefore, envAfter)
+            assertTrue(repository.isSessionActiveForNote(id))
+            assertEquals(u1.sessionGeneration, repository.getCurrentSessionGenerationForTest(id))
+            val dekAfterSixChar = vault.withDekIfActive(id) { it.copyOf() }!!
+            try {
+                assertArrayEquals(dekBefore, dekAfterSixChar)
+            } finally {
+                CryptoManager.wipe(dekAfterSixChar)
+            }
+
+            repository.lockNote(id)
+            assertEquals(
+                NoteUnlockOutcome.Failure(NoteProtectionError.AuthenticationFailed),
+                repository.unlockAndMigrateNote(id, oldPass)
+            )
+            val reopened = repository.unlockAndMigrateNote(id, sixCharPass) as NoteUnlockOutcome.Success
+            assertEquals("Título B6", reopened.unlockedNote.title)
+            assertEquals("Corpo íntegro B6", reopened.unlockedNote.body)
+        } finally {
+            CryptoManager.wipe(dekBefore)
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -952,6 +1095,49 @@ class Etapa2B4PasswordRotationTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText(error.userMessage).assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun `D2c_changePasswordDialog_resetsSubmittingViaTryFinallyOnUnexpectedExceptionAndDisplaysControlledError`() {
+        val attempts = AtomicInteger(0)
+        var dismissed = false
+        composeRule.setContent {
+            AnoteVoceTheme(darkTheme = false) {
+                ChangePasswordDialog(
+                    onDismiss = { dismissed = true },
+                    onChangePassword = { _, _ ->
+                        if (attempts.incrementAndGet() == 1) {
+                            throw IllegalStateException("Falha interna segredo-nao-vazar")
+                        }
+                        ProtectedNotePasswordChangeOutcome.Success(sessionGeneration = 1L, sessionPreserved = true)
+                    }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("change_password_current_input").performTextReplacement("SenhaAtual!1")
+        composeRule.onNodeWithTag("change_password_new_input").performTextReplacement("NovaSenha!2")
+        composeRule.onNodeWithTag("change_password_confirm_input").performTextReplacement("NovaSenha!2")
+        composeRule.waitForIdle()
+
+        // 1a tentativa lança exceção inesperada -> finally libera isSubmitting e exibe mensagem controlada
+        composeRule.onNodeWithTag("change_password_submit_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertFalse(dismissed)
+        composeRule.onNodeWithTag("change_password_error").assertIsDisplayed()
+        composeRule.onNodeWithText("Não foi possível concluir a alteração de senha. Tente novamente.").assertIsDisplayed()
+        composeRule.onNodeWithText("segredo-nao-vazar", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("change_password_submit_button").assertIsEnabled()
+        composeRule.onNodeWithTag("change_password_cancel_button").assertIsEnabled()
+        composeRule.onNodeWithTag("change_password_current_input").assertIsEnabled()
+
+        // 2a tentativa após recuperação funciona normalmente
+        composeRule.onNodeWithTag("change_password_submit_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(dismissed)
+        assertEquals(2, attempts.get())
     }
 
     @Test
