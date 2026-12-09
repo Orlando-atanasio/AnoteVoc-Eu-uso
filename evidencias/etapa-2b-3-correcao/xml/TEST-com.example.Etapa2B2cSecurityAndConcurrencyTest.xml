@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.Etapa2B2cSecurityAndConcurrencyTest" tests="20" skipped="0" failures="1" errors="0" timestamp="2026-12-08T23:12:39.179Z" hostname="localhost" time="140.894">
+  <properties/>
+  <testcase name="D3_bodyHistory is cleared upon locking note, lockAllNotes, and onCleared" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="7.474"/>
+  <testcase name="D5_verifyAndRemoveNoteLockWithOutcome returns typed errors including corrupt envelope and persistence failure" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="7.436"/>
+  <testcase name="D2_barrier race unlockAndMigrateNote vs deleteFolder preserves V1 integrity without snapshot regression" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="10.768"/>
+  <testcase name="D5_deterministic simulation of note deletion during V0 and V1 verifyAndRemove returns NoteNotFound and rolls back" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="5.278"/>
+  <testcase name="D5_deterministic simulation of lockSalt and lockHash change during V0 verifyAndRemove returns ConcurrentModification and rolls back" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="0.118"/>
+  <testcase name="D4_setNoteLock rejects V1 notes and blank lock credentials without mutating DB" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="2.58"/>
+  <testcase name="D5_independent WAL transactions racing across two repositories preserve atomicity and data integrity" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="12.86"/>
+  <testcase name="D2_purgeTrash invalidates session inside mutex critical section before contending operation observes deletion" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="2.177"/>
+  <testcase name="D2_barrier race unlockAndMigrateNote vs softDeleteNotes preserves V1 envelope and fresh lock state" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="8.076"/>
+  <testcase name="D2_concurrent softDeleteNotes and moveNotes revalidate fresh lock state per note" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="0.077"/>
+  <testcase name="D6_closed V1 note hides hint in DB, recovers hint on unlock, and preserves hint upon lock removal" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="10.595"/>
+  <testcase name="D2_barrier race unlockAndMigrateNote vs moveNotes preserves V1 envelope and revalidates fresh lock state" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="6.995"/>
+  <testcase name="D2_concurrent deleteFolder moves closed V1 note, deletes new concurrent notes, and removes folder" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="3.561"/>
+  <testcase name="D1_editProtectedNoteV1 encrypts with active session rejects closed session and updateNote cannot overwrite V1" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="7.838"/>
+  <testcase name="D1_v1 unlocked note allows encrypted edits in ViewModel and wipes history on lock" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="13.254">
+    <failure message="java.lang.AssertionError" type="java.lang.AssertionError">java.lang.AssertionError
+	at org.junit.Assert.fail(Assert.java:87)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertTrue(Assert.java:53)
+	at com.example.Etapa2B2cSecurityAndConcurrencyTest.D1_v1 unlocked note allows encrypted edits in ViewModel and wipes history on lock(Etapa2B2cSecurityAndConcurrencyTest.kt:216)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.InvokeMethod.evaluate(InvokeMethod.java:17)
+	at org.junit.internal.runners.statements.RunBefores.evaluate(RunBefores.java:26)
+	at org.junit.internal.runners.statements.RunAfters.evaluate(RunAfters.java:27)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.robolectric.RobolectricTestRunner$HelperTestRunner$1.evaluate(RobolectricTestRunner.java:502)
+	at org.robolectric.internal.SandboxTestRunner$2.lambda$evaluate$2(SandboxTestRunner.java:285)
+	at org.robolectric.internal.bytecode.Sandbox.lambda$runOnMainThread$0(Sandbox.java:104)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:317)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+	Suppressed: org.robolectric.android.internal.AndroidTestEnvironment$UnExecutedRunnablesException: Main looper has queued unexecuted runnables. This might be the cause of the test failure. You might need a shadowOf(Looper.getMainLooper()).idle() call.
+</failure>
+  </testcase>
+  <testcase name="D5_deterministic simulation of encryptedEnvelopeJson change during V1 verifyAndRemove returns ConcurrentModification and rolls back" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="5.82"/>
+  <testcase name="D3_stale ViewModel unlock after dismissUnlockPrompt revokes session and clears payload" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="13.094"/>
+  <testcase name="D3_stale ViewModel unlock after lockAllNotes does not open editor or retain vault session" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="13.137"/>
+  <testcase name="D2_concurrent purgeTrash preserves concurrently restored note and invalidates purged vault session inside critical section" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="2.823"/>
+  <testcase name="D2_barrier race unlockAndMigrateNote vs purgeTrash never resurrects deleted note or leaves active session" classname="com.example.Etapa2B2cSecurityAndConcurrencyTest" time="6.924"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

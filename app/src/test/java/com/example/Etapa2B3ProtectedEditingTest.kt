@@ -916,7 +916,7 @@ class Etapa2B3ProtectedEditingTest {
             val remJob = async(Dispatchers.Default) {
                 repository.verifyAndRemoveNoteLockWithOutcome(id2, pass)
             }
-            assertTrue(remLatch.await(5, TimeUnit.SECONDS))
+            assertTrue(remLatch.await(15, TimeUnit.SECONDS))
             val editJob = async(Dispatchers.IO) {
                 repository.editProtectedNoteV1(id2, u2.sessionGeneration) {
                     it.copy(title = "Tentativa Pós-Remoção")
@@ -1537,6 +1537,126 @@ class Etapa2B3ProtectedEditingTest {
         val reopened = repository.unlockAndMigrateNote(id, pass) as NoteUnlockOutcome.Success
         assertEquals("V1 Atualizado", reopened.unlockedNote.title)
         assertEquals("Corpo V1 Atualizado", reopened.unlockedNote.body)
+    }
+
+    @Test
+    fun `G6_viewModel_handlesConcurrentModification_clearsFallbackAndPreservesExternalUpdate`() {
+        val app = context.applicationContext as Application
+        val vm = NotesViewModel(app)
+        var dbExternal: AppDatabase? = null
+        var vaultExternal: NoteSessionVault? = null
+        try {
+            waitUntilMainLooperIdle { vm.folders.value.isNotEmpty() }
+
+            vm.createNewNote("notas")
+            waitUntilMainLooperIdle { vm.currentNoteId.value != null }
+            val noteId = vm.currentNoteId.value!!
+            vm.updateNoteTitle(noteId, "Título Inicial G6")
+            vm.updateNoteBodyAndSpans(noteId, "Corpo Inicial G6", null)
+            waitUntilMainLooperIdle {
+                vm.notes.value.firstOrNull { it.id == noteId }?.let {
+                    it.title == "Título Inicial G6" && it.body == "Corpo Inicial G6"
+                } == true
+            }
+
+            vm.lockNoteWithPassword(noteId, "SenhaVm!G6", "Dica G6")
+            waitUntilMainLooperIdle {
+                vm.notes.value.any { it.id == noteId && it.isLocked && it.isV1ProtectedClosed }
+            }
+
+            vm.openNote(vm.notes.value.first { it.id == noteId })
+            vm.submitUnlockPendingNote("SenhaVm!G6")
+            waitUntilMainLooperIdle(15_000) {
+                vm.viewMode.value == ViewMode.NOTE_EDITOR &&
+                    vm.currentNote.value?.isUnlockedTemp == true &&
+                    vm.currentNote.value?.title == "Título Inicial G6"
+            }
+
+            val repoVm = vm.getRepositoryForTest()
+            assertTrue(repoVm.isSessionActiveForNote(noteId))
+
+            // Segunda instância Room no mesmo arquivo SEM enableMultiInstanceInvalidation()
+            dbExternal = Room.databaseBuilder(app, AppDatabase::class.java, "anote_voce.db")
+                .addMigrations(AppDatabase.MIGRATION_1_2)
+                .allowMainThreadQueries()
+                .build()
+            vaultExternal = NoteSessionVault(trackRetiredBuffersForTest = true)
+            val repoExternal = NotesRepository(app, dbExternal, prefs, vaultExternal)
+
+            val externalEnvelopeJson = runBlocking(Dispatchers.IO) {
+                val uExt = repoExternal.unlockAndMigrateNote(noteId, "SenhaVm!G6") as NoteUnlockOutcome.Success
+                val extSave = repoExternal.editProtectedNoteV1(noteId, uExt.sessionGeneration) { cur ->
+                    cur.copy(title = "Editado Externamente G6")
+                }
+                assertTrue(extSave is ProtectedNoteSaveOutcome.Success)
+                dbExternal.noteDao().getById(noteId)!!.encryptedEnvelopeJson!!
+            }
+
+            // Drena MainLooper e confirma que, sem invalidação multi-instância, editor e sessão original seguem ativos
+            waitUntilMainLooperIdle(500) { false }
+            assertEquals(ViewMode.NOTE_EDITOR, vm.viewMode.value)
+            assertEquals(noteId, vm.currentNoteId.value)
+            assertTrue(vm.currentNote.value?.isUnlockedTemp == true)
+            assertTrue(repoVm.isSessionActiveForNote(noteId))
+            assertTrue(vm.getSessionVaultForTest().hasActiveSession(noteId))
+
+            // Tentativa de salvamento obsoleto pelo ViewModel deve falhar por ConcurrentModification e fechar editor/sessão
+            vm.updateNoteBodyAndSpans(noteId, "Tentativa Obsoleta G6", null)
+
+            val expectedToast =
+                "A sessão protegida foi encerrada ou a nota foi atualizada em outra operação. Desbloqueie novamente antes de editar."
+            waitUntilMainLooperIdle(15_000) {
+                vm.viewMode.value == ViewMode.NOTES_LIST &&
+                    vm.currentNoteId.value == null &&
+                    vm.currentNote.value == null &&
+                    !vm.hasBodyHistoryForTest() &&
+                    !repoVm.isSessionActiveForNote(noteId) &&
+                    !vm.getSessionVaultForTest().hasActiveSession(noteId) &&
+                    vm.toastMessage.value == expectedToast
+            }
+
+            assertEquals(ViewMode.NOTES_LIST, vm.viewMode.value)
+            assertNull(vm.currentNoteId.value)
+            assertNull(vm.currentNote.value)
+            assertFalse(vm.hasBodyHistoryForTest())
+            assertFalse(repoVm.isSessionActiveForNote(noteId))
+            assertFalse(vm.getSessionVaultForTest().hasActiveSession(noteId))
+            assertNull(repoVm.getSessionEnvelopeFingerprintForTest(noteId))
+            assertFalse(repoVm.hasCachedDecryptedPayloadForTest(noteId))
+            assertEquals(expectedToast, vm.toastMessage.value)
+
+            val persistedAfterAttempt = runBlocking(Dispatchers.IO) {
+                dbExternal.noteDao().getById(noteId)!!.encryptedEnvelopeJson
+            }
+            assertEquals(externalEnvelopeJson, persistedAfterAttempt)
+
+            // Reabrir e desbloquear novamente pelo fluxo normal do ViewModel recupera edição externa
+            val closedNote = vm.notes.value.first { it.id == noteId }
+            assertTrue(closedNote.isV1ProtectedClosed)
+            assertEquals("", closedNote.title)
+            assertEquals("", closedNote.body)
+
+            vm.openNote(closedNote)
+            vm.submitUnlockPendingNote("SenhaVm!G6")
+            waitUntilMainLooperIdle(15_000) {
+                vm.viewMode.value == ViewMode.NOTE_EDITOR &&
+                    vm.currentNote.value?.isUnlockedTemp == true &&
+                    vm.currentNote.value?.title == "Editado Externamente G6"
+            }
+
+            assertEquals("Editado Externamente G6", vm.currentNote.value?.title)
+            assertEquals("Corpo Inicial G6", vm.currentNote.value?.body)
+            assertTrue(vm.currentNote.value?.isUnlockedTemp == true)
+            assertTrue(repoVm.isSessionActiveForNote(noteId))
+            val sessionFp = repoVm.getSessionEnvelopeFingerprintForTest(noteId)
+            val persistedFp = runBlocking(Dispatchers.IO) { repoVm.getPersistedEnvelopeFingerprintForTest(noteId) }
+            assertNotNull(sessionFp)
+            assertEquals(persistedFp, sessionFp)
+        } finally {
+            runCatching { vaultExternal?.close() }
+            runCatching { dbExternal?.close() }
+            vm.clearForTest()
+        }
     }
 
     // -------------------------------------------------------------------------

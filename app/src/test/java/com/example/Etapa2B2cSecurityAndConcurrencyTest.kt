@@ -212,6 +212,9 @@ class Etapa2B2cSecurityAndConcurrencyTest {
             assertFalse(vm.hasBodyHistoryForTest())
             assertFalse(vm.canUndo.value)
             assertFalse(vm.canRedo.value)
+            waitUntilMainLooperIdle {
+                vm.notes.value.firstOrNull { it.id == noteId }?.isV1ReadOnly == true
+            }
             val closedV1 = vm.notes.value.first { it.id == noteId }
             assertTrue(closedV1.isV1ReadOnly)
             // Tentativa de edição após bloqueio não produz efeito

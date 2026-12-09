@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MainActivitySmokeTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-08T23:10:23.074Z" hostname="localhost" time="2.586">
+  <properties/>
+  <testcase name="sidebar drawer collapses on close button, header tap, left swipe, and outside scrim tap" classname="com.example.MainActivitySmokeTest" time="0.862"/>
+  <testcase name="editor toolbar replaces top font picker with direct style controls, 3-step A size toggle, and palette" classname="com.example.MainActivitySmokeTest" time="1.148"/>
+  <testcase name="main activity full navigation smoke test does not crash or blank" classname="com.example.MainActivitySmokeTest" time="0.575"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
