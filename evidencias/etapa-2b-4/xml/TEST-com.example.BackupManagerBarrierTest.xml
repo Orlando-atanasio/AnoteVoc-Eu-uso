@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.BackupManagerBarrierTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-11T17:00:59.640Z" hostname="localhost" time="1.096">
+  <properties/>
+  <testcase name="viewModel surfaces controlled message and blocks share callback when locked note exists" classname="com.example.BackupManagerBarrierTest" time="0.603"/>
+  <testcase name="import of legacy V1 backup containing locked note remains functional" classname="com.example.BackupManagerBarrierTest" time="0.076"/>
+  <testcase name="export with only unlocked notes succeeds across build, save, share, and V1 import" classname="com.example.BackupManagerBarrierTest" time="0.115"/>
+  <testcase name="fileProvider xml restricts paths strictly to cache shared_files and rejects files media" classname="com.example.BackupManagerBarrierTest" time="0.108"/>
+  <testcase name="export is blocked when a locked note exists regardless of unlockedTemp state" classname="com.example.BackupManagerBarrierTest" time="0.077"/>
+  <testcase name="export is blocked for legacy locked notes and locked notes in trash with zero residual files" classname="com.example.BackupManagerBarrierTest" time="0.116"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

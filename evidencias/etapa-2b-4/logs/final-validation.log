@@ -1,0 +1,230 @@
+================================================================================
+VALIDAÇÃO FINAL — EVIDÊNCIAS DA ETAPA 2B.4
+================================================================================
+Data/Hora (UTC):   2026-12-11 17:17:12 UTC (+00:00)
+Data/Hora (Local): 2026-12-11 17:17:12 UTC (+00:00)
+Repositório:       Orlando-atanasio/AnoteVoc-Eu-uso (branch main)
+Commit verificado: e3585c5e9ff19592fef6d824adac887f2989d75c
+
+--------------------------------------------------------------------------------
+1. INTEGRIDADE DO CÓDIGO E AMBIENTE
+--------------------------------------------------------------------------------
+$ sha256sum (arquivos principais da Etapa 2B.4)
+342e6b39ef23a33a25667b764e8640a90e8d42026eea56eca9580df4458aaadc  app/src/main/java/com/example/utils/NoteProtectionCoordinator.kt
+01674b07ae4d8b948c492d2a4de842b3a2d2081fca57807f2ec91d8a039c6d0a  app/src/main/java/com/example/data/repository/NotesRepository.kt
+8a888f52490bd010edfd1f6bec175d2bf47eacd233bcf8549399d7cfb2b222b7  app/src/main/java/com/example/ui/viewmodel/NotesViewModel.kt
+e513c57a19d1052f9f366a1e1b87ac429aa6b9aef41ebb5d6b7c507f486655bb  app/src/main/java/com/example/ui/components/CommonComponents.kt
+45cc21d8d2b4f197c0f17033427307a086f131800dcafe7fefa400014d7fbf8d  app/src/test/java/com/example/Etapa2B4PasswordRotationTest.kt
+
+Agregado app/src/main (70 arquivos): e175cf14ad8fbb59f824be8d2e305a81f4a7621bfb86dbac87ab4f607d5c0f59
+Agregado app/src/test (14 arquivos): 54ff2d4404c2a1f31f45f8e29edf7aa815aa7d7b51beb5cae596ef6df3fd71d8
+
+$ ./gradlew --version
+------------------------------------------------------------
+Gradle 9.3.1
+------------------------------------------------------------
+
+Build time:    2026-01-29 14:15:01 UTC
+Revision:      44f4e8d3122ee6e7cbf5a248d7e20b4ca666bda3
+
+Kotlin:        2.2.21
+Groovy:        4.0.29
+Ant:           Apache Ant(TM) version 1.10.15 compiled on August 25 2024
+Launcher JVM:  21.0.13.1 (Eclipse Adoptium 21.0.13.1+2-LTS)
+Daemon JVM:    /usr/lib/jvm/temurin-21-jdk-amd64 (no Daemon JVM specified, using current Java home)
+OS:            Linux 4.19.0-gvisor amd64
+
+--------------------------------------------------------------------------------
+2. EXECUÇÃO DOS TESTES UNITÁRIOS — testDebugUnitTest --no-daemon
+--------------------------------------------------------------------------------
+Comando: ./gradlew --console=plain testDebugUnitTest --no-daemon
+Exit code: 0
+Resumo global: suites=12, tests=178, skipped=0, failures=0, errors=0
+
+Saída real completa (evidencias/etapa-2b-4/logs/testDebugUnitTest.log):
+2026-12-11T17:00:10+00:00
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :app:kspDebugKotlin UP-TO-DATE
+> Task :app:compileDebugKotlin UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:compileDebugNavigationResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :app:bundleDebugClassesToCompileJar UP-TO-DATE
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest
+> Task :app:mergeDebugAssets UP-TO-DATE
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:packageDebugUnitTestForUnitTest
+> Task :app:processDebugUnitTestManifest
+> Task :app:processDebugJavaRes UP-TO-DATE
+> Task :app:generateDebugUnitTestConfig
+> Task :app:processDebugUnitTestJavaRes
+> Task :app:testDebugUnitTest
+
+BUILD SUCCESSFUL in 16m 2s
+30 actionable tasks: 7 executed, 23 up-to-date
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.3.1/userguide/configuration_cache_enabling.html
+EXIT_CODE=0
+2026-12-11T17:16:13+00:00
+
+--------------------------------------------------------------------------------
+3. RESUMO POR SUÍTE (LIDO DOS XMLs REAIS)
+--------------------------------------------------------------------------------
+ 1) com.example.AppDatabaseMigrationTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.AppDatabaseMigrationTest.xml
+    Totais: tests=4, skipped=0, failures=0, errors=0, time=16.349s, timestamp=2026-12-11T17:00:43.252Z
+ 2) com.example.BackupManagerBarrierTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.BackupManagerBarrierTest.xml
+    Totais: tests=6, skipped=0, failures=0, errors=0, time=1.096s, timestamp=2026-12-11T17:00:59.640Z
+ 3) com.example.CryptoManagerApi26Test
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.CryptoManagerApi26Test.xml
+    Totais: tests=1, skipped=0, failures=0, errors=0, time=9.093s, timestamp=2026-12-11T17:01:00.769Z
+ 4) com.example.CryptoManagerTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.CryptoManagerTest.xml
+    Totais: tests=30, skipped=0, failures=0, errors=0, time=143.318s, timestamp=2026-12-11T17:01:09.886Z
+ 5) com.example.Etapa2B2cSecurityAndConcurrencyTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.Etapa2B2cSecurityAndConcurrencyTest.xml
+    Totais: tests=20, skipped=0, failures=0, errors=0, time=133.181s, timestamp=2026-12-11T17:03:33.506Z
+ 6) com.example.Etapa2B2cUiPolicyTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.Etapa2B2cUiPolicyTest.xml
+    Totais: tests=4, skipped=0, failures=0, errors=0, time=6.943s, timestamp=2026-12-11T17:05:46.702Z
+ 7) com.example.Etapa2B3ProtectedEditingTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.Etapa2B3ProtectedEditingTest.xml
+    Totais: tests=29, skipped=0, failures=0, errors=0, time=311.569s, timestamp=2026-12-11T17:05:53.677Z
+ 8) com.example.Etapa2B4PasswordRotationTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.Etapa2B4PasswordRotationTest.xml
+    Totais: tests=20, skipped=0, failures=0, errors=0, time=206.642s, timestamp=2026-12-11T17:11:05.302Z
+ 9) com.example.MainActivitySmokeTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.MainActivitySmokeTest.xml
+    Totais: tests=3, skipped=0, failures=0, errors=0, time=4.481s, timestamp=2026-12-11T17:14:32.036Z
+10) com.example.NoteMigrationIntegrationTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.NoteMigrationIntegrationTest.xml
+    Totais: tests=21, skipped=0, failures=0, errors=0, time=86.59s, timestamp=2026-12-11T17:14:36.556Z
+11) com.example.NoteSessionVaultTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.NoteSessionVaultTest.xml
+    Totais: tests=17, skipped=0, failures=0, errors=0, time=0.319s, timestamp=2026-12-11T17:16:03.153Z
+12) com.example.SmartSearchTest
+    XML: evidencias/etapa-2b-4/xml/TEST-com.example.SmartSearchTest.xml
+    Totais: tests=23, skipped=0, failures=0, errors=0, time=8.498s, timestamp=2026-12-11T17:16:03.526Z
+
+Casos da suíte com.example.Etapa2B4PasswordRotationTest (20/20):
+  - D1c_changePasswordMenuHiddenForLegacyV0Note (time=0.62s)
+  - B5_password rotation preserves all non-crypto metadata updatedAt timeFormatted folder pin trash scan and hint (time=11.576s)
+  - B_guards_rejects V0 unlocked unknown cryptoVersion closed session wrong generation and missing note (time=8.183s)
+  - D1d_changePasswordMenuHiddenForUnlockedNote (time=0.666s)
+  - D3_endToEndViewModelAndUI_changesV1Password_keepsEditorUnlocked_andPersistsNewPassword (time=61.966s)
+  - B2_after password rotation and lock old password fails and new password unlocks complete rich payload (time=17.108s)
+  - B6_repositoryAndCoordinatorRejectNewPasswordWithOneOrFiveCharsPreservingEnvelopeSessionAndDekAndAcceptSixChars (time=27.507s)
+  - C1_concurrent external envelope change aborts password rotation with ConcurrentModification and invalidates stale session (time=6.85s)
+  - C3_SQLite exception inside transaction rolls back preserves original password and active session (time=6.954s)
+  - C4_cross note isolation ensures rotating note A never impacts note B password envelope or session (time=9.611s)
+  - B1_changeProtectedNoteV1Password rotates DEK wrap keeps content ciphertext zero cleartext and default 600k iterations (time=13.528s)
+  - D1b_changePasswordMenuHiddenForClosedV1_V0_andUnlockedNotes (time=0.854s)
+  - D2_changePasswordDialog_validatesRequiredFieldsMismatchSamePasswordAndBlocksDuplicateSubmits (time=0.599s)
+  - D2c_changePasswordDialog_resetsSubmittingViaTryFinallyOnUnexpectedExceptionAndDisplaysControlledError (time=0.387s)
+  - D2b_changePasswordDialog_displaysClearMessagesForPersistenceConflictAndSessionClosed (time=0.521s)
+  - C3_session closure pre-commit aborts without DB mutation and post-commit reports committed change without reopening session (time=9.747s)
+  - B4_wrong current password keeps persisted envelope unchanged and keeps active session valid (time=10.864s)
+  - B3_password rotation keeps active session generation DEK updates fingerprint and allows subsequent V1 edits (time=13.47s)
+  - D1_changePasswordMenuVisibleForUnlockedV1_andHiddenForClosedV1_V0_andUnlockedNote (time=0.452s)
+  - C2_concurrent changeProtectedNoteV1Password and editProtectedNoteV1 serialize safely preserving both new password and edited content (time=5.177s)
+
+--------------------------------------------------------------------------------
+4. COMPILAÇÃO SEQUENCIAL DO APK — assembleDebug --no-daemon
+--------------------------------------------------------------------------------
+Comando: ./gradlew --console=plain assembleDebug --no-daemon
+Exit code: 0
+Artefato APK:
+-rw-r--r-- 1 root root 22M Dec 11 16:58 app/build/outputs/apk/debug/app-debug.apk
+abbf1e45306b3f0d5e16c932bfe157a1fe8c7219557b292b786a0aef99082696  app/build/outputs/apk/debug/app-debug.apk
+
+Saída real completa (evidencias/etapa-2b-4/logs/assembleDebug.log):
+2026-12-11T17:16:34+00:00
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :app:kspDebugKotlin UP-TO-DATE
+> Task :app:compileDebugKotlin UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :app:mergeDebugAssets UP-TO-DATE
+> Task :app:compressDebugAssets UP-TO-DATE
+> Task :app:desugarDebugFileDependencies UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:compileDebugNavigationResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :app:dexBuilderDebug UP-TO-DATE
+> Task :app:mergeDebugGlobalSynthetics UP-TO-DATE
+> Task :app:processDebugJavaRes UP-TO-DATE
+> Task :app:mergeDebugJavaResource UP-TO-DATE
+> Task :app:checkDebugDuplicateClasses UP-TO-DATE
+> Task :app:mergeExtDexDebug UP-TO-DATE
+> Task :app:mergeLibDexDebug UP-TO-DATE
+> Task :app:mergeProjectDexDebug UP-TO-DATE
+> Task :app:mergeDebugJniLibFolders UP-TO-DATE
+> Task :app:mergeDebugNativeLibs UP-TO-DATE
+> Task :app:stripDebugDebugSymbols UP-TO-DATE
+> Task :app:validateSigningDebug UP-TO-DATE
+> Task :app:writeDebugAppMetadata UP-TO-DATE
+> Task :app:writeDebugSigningConfigVersions UP-TO-DATE
+> Task :app:packageDebug UP-TO-DATE
+> Task :app:createDebugApkListingFileRedirect UP-TO-DATE
+> Task :app:assembleDebug UP-TO-DATE
+
+BUILD SUCCESSFUL in 18s
+37 actionable tasks: 37 up-to-date
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.3.1/userguide/configuration_cache_enabling.html
+EXIT_CODE=0
+2026-12-11T17:16:53+00:00
+
+--------------------------------------------------------------------------------
+5. HASHES SHA-256 DOS RELATÓRIOS XML PUBLICADOS
+--------------------------------------------------------------------------------
+d228531eca4b570935d47a5b3780c4a55ac887f1357655bbf2e06e933da1706e  evidencias/etapa-2b-4/xml/TEST-com.example.AppDatabaseMigrationTest.xml
+07963d69848c6acf9304e967756a2dde3f7e785de080d127beb42afeb8b7e247  evidencias/etapa-2b-4/xml/TEST-com.example.BackupManagerBarrierTest.xml
+7cf33c9439c9213eb6259abbac5cd35b2fe66ae8d8a100e8d902b595213f7d16  evidencias/etapa-2b-4/xml/TEST-com.example.CryptoManagerApi26Test.xml
+b1d1b6951641b5517918383e61ff4b09b27a1b5688d0b63c81aa9490865a3cdc  evidencias/etapa-2b-4/xml/TEST-com.example.CryptoManagerTest.xml
+de521f011daf2784e027c3a974945af811eca33c2226871754057d0c65192d0f  evidencias/etapa-2b-4/xml/TEST-com.example.Etapa2B2cSecurityAndConcurrencyTest.xml
+5064b92e91a7bcabc8129bbb18a59ee89babe4cd6ffaff5d0922b97a42286026  evidencias/etapa-2b-4/xml/TEST-com.example.Etapa2B2cUiPolicyTest.xml
+762eaaa7ead35e8aedbeaf6351ef87611191b2afd115b606809d9415533ca06c  evidencias/etapa-2b-4/xml/TEST-com.example.Etapa2B3ProtectedEditingTest.xml
+97d02dd8b3c5d93756fd2bb46512b8ce4fd44353f05e3f8d2a9a59a8f23bf03b  evidencias/etapa-2b-4/xml/TEST-com.example.Etapa2B4PasswordRotationTest.xml
+c138885ef9718add46e4af1363166092eb7fa2491a1f848db29d39ea8be56e40  evidencias/etapa-2b-4/xml/TEST-com.example.MainActivitySmokeTest.xml
+d0e34e58be893cb1f560d9f4ed853ba0c964090c040d68e8fdb8e598fee135eb  evidencias/etapa-2b-4/xml/TEST-com.example.NoteMigrationIntegrationTest.xml
+be5090a1fb142d67a7ce342ab625eb0c3d76aa0f6c43b17dd0e991ff48b51315  evidencias/etapa-2b-4/xml/TEST-com.example.NoteSessionVaultTest.xml
+e235af0cfdc4a0fffc9711810c694f05bcf1affa167640b905c77469cf851333  evidencias/etapa-2b-4/xml/TEST-com.example.SmartSearchTest.xml

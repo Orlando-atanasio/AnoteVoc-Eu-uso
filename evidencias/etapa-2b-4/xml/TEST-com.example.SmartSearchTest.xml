@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.SmartSearchTest" tests="23" skipped="0" failures="0" errors="0" timestamp="2026-12-11T17:16:03.526Z" hostname="localhost" time="8.498">
+  <properties/>
+  <testcase name="TableEditorCard auto-fits 2 columns across full width and scrolls when adding more columns" classname="com.example.SmartSearchTest" time="0.27"/>
+  <testcase name="NoteEditorScreen supports inserting multiple tables with text between and below them plus undo redo" classname="com.example.SmartSearchTest" time="1.235"/>
+  <testcase name="dark mode preference persists across reads" classname="com.example.SmartSearchTest" time="0.683"/>
+  <testcase name="settings sheet shows Day Night mode and Backup without profile, organize folders, or trash" classname="com.example.SmartSearchTest" time="0.398"/>
+  <testcase name="ruled lines body slot extends all the way down to editor footer" classname="com.example.SmartSearchTest" time="0.137"/>
+  <testcase name="sidebar scrolls smoothly to bottom folders with 28 starter folders inside drawer" classname="com.example.SmartSearchTest" time="0.231"/>
+  <testcase name="NoteEditorScreen brush mode lets user pick highlighter or text color first and paint by swiping over text" classname="com.example.SmartSearchTest" time="0.352"/>
+  <testcase name="sidebar top search bar finds folder by middle letters" classname="com.example.SmartSearchTest" time="0.238"/>
+  <testcase name="note editor and backup preserve wallpaper selection end to end" classname="com.example.SmartSearchTest" time="0.193"/>
+  <testcase name="NoteEditorScreen table inserts at top when note empty and directly below text when body has text" classname="com.example.SmartSearchTest" time="0.663"/>
+  <testcase name="searchFolders finds start, forgotten first word, middle letters, accents, and typos" classname="com.example.SmartSearchTest" time="0.082"/>
+  <testcase name="NoteEditorScreen top undo and redo buttons revert and restore table row and column additions" classname="com.example.SmartSearchTest" time="0.496"/>
+  <testcase name="holding and dragging custom folder reorders directly without legacy edit mode" classname="com.example.SmartSearchTest" time="0.195"/>
+  <testcase name="checklist opens below written text by default, and at cursor when body cursor is at top or middle" classname="com.example.SmartSearchTest" time="0.446"/>
+  <testcase name="RichTextSpans toggles inline B I U S only on selection and applies typingStyle to new text" classname="com.example.SmartSearchTest" time="0.083"/>
+  <testcase name="notes view mode preference persists across reads and controls NotesListScreen" classname="com.example.SmartSearchTest" time="0.073"/>
+  <testcase name="custom folder three dots menu exposes Renomear pasta and Excluir pasta" classname="com.example.SmartSearchTest" time="0.309"/>
+  <testcase name="top search bar on NotesListScreen finds Casa Reforma when typing reforma and navigates on click" classname="com.example.SmartSearchTest" time="0.277"/>
+  <testcase name="paper catalog and sheet organize all solid colors and categorized wallpapers cleanly" classname="com.example.SmartSearchTest" time="0.388"/>
+  <testcase name="NoteEditorScreen keeps title unaffected and scopes B I U S to selection or typing" classname="com.example.SmartSearchTest" time="1.238"/>
+  <testcase name="NoteEditorScreen checklist creates single item and does not jump down until user writes text" classname="com.example.SmartSearchTest" time="0.173"/>
+  <testcase name="colored and lined notes render in both compact list and 3-column grid views" classname="com.example.SmartSearchTest" time="0.165"/>
+  <testcase name="searchNotes matches by folder name, middle letters, checklist, table, while protecting locked body" classname="com.example.SmartSearchTest" time="0.167"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
